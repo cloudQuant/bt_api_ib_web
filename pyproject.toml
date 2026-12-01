@@ -7,7 +7,7 @@ name = "bt_api_ib_web"
 version = "2.0.0"
 description = "Interactive Brokers Web API plugin for bt_api"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dependencies = [
     "bt_api_base>=0.15,<1.0",
     "pydantic>=2",

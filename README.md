@@ -27,7 +27,7 @@ These projections are available to direct feed consumers. They do not create a S
 
 ### Requirements
 
-- Python 3.9+
+- Python 3.11+
 - `bt_api_base >= 0.15, < 1.0`
 - `requests >= 2.31`
 - `websocket-client >= 1.7`
@@ -101,7 +101,7 @@ MIT License - see [LICENSE](LICENSE) for details.
 
 ### 系统要求
 
-- Python 3.9+
+- Python 3.11+
 - `bt_api_base >= 0.15, < 1.0`
 - `requests >= 2.31`
 - `websocket-client >= 1.7`
