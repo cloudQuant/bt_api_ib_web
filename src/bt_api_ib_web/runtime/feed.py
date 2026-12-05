@@ -33,6 +33,7 @@ from bt_api_ib_web.runtime.browser_cookies import get_ibkr_cookies
 from bt_api_ib_web.runtime.mixins.contract_mixin import ContractMixin
 from bt_api_ib_web.runtime.mixins.market_data_mixin import MarketDataMixin
 from bt_api_ib_web.runtime.mixins.order_mixin import OrderMixin
+from bt_api_ib_web.runtime.mixins.portfolio_mixin import PortfolioMixin
 from bt_api_ib_web.runtime.mixins.session_mixin import SessionMixin
 from bt_api_ib_web.runtime.session import (
     build_ib_web_auth_config,
@@ -74,6 +75,7 @@ class IbWebRequestData(
     ContractMixin,
     MarketDataMixin,
     OrderMixin,
+    PortfolioMixin,
     Feed,
 ):
     """Direct IB Client Portal request feed built on bt_api_base.feeds.feed.Feed."""
