@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from importlib import import_module
-
 import pytest
 
-IbPositionData = import_module("bt_api_ib_web.containers.ib.ib_position").IbPositionData
+from bt_api_base.containers.positions.position import PositionData
+from bt_api_ib_web.containers.ib.ib_position import IbPositionData
 
 
 class TestIbPositionData:
@@ -59,10 +58,11 @@ class TestIbPositionData:
 
     def test_position_data_inheritance(self):
         """Test that IbPositionData inherits from PositionData."""
-        position = IbPositionData({}, has_been_json_encoded=True)
+        position = IbPositionData({"position": 20}, has_been_json_encoded=True)
 
-        assert hasattr(position, "position_info")
-        assert hasattr(position, "event")
+        assert isinstance(position, PositionData)
+        assert position.get_event() == "PositionEvent"
+        assert position.get_position_volume() == 20.0
 
 
 if __name__ == "__main__":

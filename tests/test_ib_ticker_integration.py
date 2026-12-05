@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from importlib import import_module
-
 import pytest
 
-IbTickerData = import_module("bt_api_ib_web.containers.ib.ib_ticker").IbTickerData
+from bt_api_base.containers.tickers.ticker import TickerData
+from bt_api_ib_web.containers.ib.ib_ticker import IbTickerData
 
 
 class TestIbTickerData:
@@ -61,11 +60,13 @@ class TestIbTickerData:
         assert ticker.get_exchange_name() == "IB"
 
     def test_ticker_data_inheritance(self):
-        """Test that IbTickerData inherits from TickerData."""
-        ticker = IbTickerData({}, has_been_json_encoded=True)
+        """Test that IbTickerData inherits from TickerData and semantic getters."""
+        ticker = IbTickerData({"last": 151.2}, has_been_json_encoded=True)
 
-        assert hasattr(ticker, "ticker_info")
-        assert hasattr(ticker, "event")
+        assert isinstance(ticker, TickerData)
+        assert ticker.get_event() == "TickerEvent"
+        assert ticker.get_last_price() == 151.2
+        assert ticker.get_volume_semantics() == "unknown"
 
 
 if __name__ == "__main__":

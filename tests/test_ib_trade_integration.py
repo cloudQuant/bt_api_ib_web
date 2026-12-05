@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from importlib import import_module
-
 import pytest
 
-IbTradeData = import_module("bt_api_ib_web.containers.ib.ib_trade").IbTradeData
+from bt_api_base.containers.trades.trade import TradeData
+from bt_api_ib_web.containers.ib.ib_trade import IbTradeData
 
 
 class TestIbTradeData:
@@ -62,10 +61,12 @@ class TestIbTradeData:
 
     def test_trade_data_inheritance(self):
         """Test that IbTradeData inherits from TradeData."""
-        trade = IbTradeData({}, has_been_json_encoded=True)
+        trade = IbTradeData({"shares": 15, "price": 99.5}, has_been_json_encoded=True)
 
-        assert hasattr(trade, "trade_info")
-        assert hasattr(trade, "event")
+        assert isinstance(trade, TradeData)
+        assert trade.get_event() == "TradeEvent"
+        assert trade.get_trade_volume() == 15.0
+        assert trade.get_trade_price() == 99.5
 
 
 if __name__ == "__main__":

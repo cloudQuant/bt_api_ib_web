@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from importlib import import_module
-
 import pytest
 
-_ib_order_module = import_module("bt_api_ib_web.containers.ib.ib_order")
-IB_ORDER_STATUS_MAP = _ib_order_module.IB_ORDER_STATUS_MAP
-IbOrderData = _ib_order_module.IbOrderData
+from bt_api_base.containers.orders.order import OrderData
+from bt_api_ib_web.containers.ib.ib_order import IB_ORDER_STATUS_MAP, IbOrderData
 
 
 class TestIbOrderData:
@@ -61,11 +58,19 @@ class TestIbOrderData:
         assert order.filled == 50
 
     def test_order_data_inheritance(self):
-        """Test that IbOrderData inherits from OrderData."""
-        order = IbOrderData({}, has_been_json_encoded=True)
+        """Test that IbOrderData inherits from OrderData and provides get_all_data."""
+        order = IbOrderData(
+            {"orderId": 55, "action": "SELL", "totalQuantity": 10, "status": "Submitted"},
+            symbol_name="AAPL",
+            has_been_json_encoded=True,
+        )
 
-        assert hasattr(order, "order_info")
-        assert hasattr(order, "event")
+        assert isinstance(order, OrderData)
+        assert order.get_event() == "OrderEvent"
+        all_data = order.get_all_data()
+        assert all_data["order_id"] == "55"
+        assert all_data["order_side"] == "sell"
+        assert all_data["order_status"] == "new"
 
 
 if __name__ == "__main__":

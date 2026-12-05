@@ -3,21 +3,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from bt_api_ib_web.containers.ib._base import _IbContainerBase, _to_float, _to_int
+from bt_api_base.containers.bars.bar import BarData
+
+from bt_api_ib_web.containers.ib._base import (
+    _first_present,
+    _IbContainerMixin,
+    _to_float,
+    _to_int,
+)
 
 
-def _first_present(payload: dict[str, Any], *keys: str) -> Any:
-    for key in keys:
-        if key not in payload:
-            continue
-        value = payload[key]
-        if value is not None and value != '':
-            return value
-    return None
-
-
-class IbBarData(_IbContainerBase):
-    """Historical OHLCV bar container supporting TWS and Client Portal keys."""
+class IbBarData(_IbContainerMixin, BarData):
+    """Historical OHLCV bar container inheriting bt_api_base BarData."""
 
     def __init__(
         self,
@@ -26,15 +23,8 @@ class IbBarData(_IbContainerBase):
         asset_type: Any = 'STK',
         has_been_json_encoded: Any = False,
     ) -> None:
-        """Initialize IB bar container."""
-        super().__init__(
-            'bar_info',
-            bar_info,
-            symbol_name=symbol_name,
-            asset_type=asset_type,
-            has_been_json_encoded=has_been_json_encoded,
-        )
-        self.bar_info = bar_info
+        super().__init__(bar_info, has_been_json_encoded=bool(has_been_json_encoded))
+        self._init_ib_meta(symbol_name=symbol_name, asset_type=asset_type)
         self.date_val: str | None = None
         self.open_val = 0.0
         self.high_val = 0.0
@@ -61,64 +51,43 @@ class IbBarData(_IbContainerBase):
         self._initialized = True
         return self
 
-    def get_symbol_name(self) -> str:
-        """Return symbol name."""
-        return str(self.symbol_name or '')
-
-    def get_asset_type(self) -> str:
-        """Return asset type."""
-        return str(self.asset_type)
-
-    def get_server_time(self) -> str | None:
-        """Return bar timestamp string."""
+    def get_server_time(self) -> str | None:  # type: ignore[override]
         return self.date_val
 
-    def get_open_time(self) -> str | None:
-        """Return bar open timestamp string."""
+    def get_open_time(self) -> str | None:  # type: ignore[override]
         return self.date_val
 
     def get_open_price(self) -> float:
-        """Return open price."""
         return self.open_val
 
     def get_high_price(self) -> float:
-        """Return high price."""
         return self.high_val
 
     def get_low_price(self) -> float:
-        """Return low price."""
         return self.low_val
 
     def get_close_price(self) -> float:
-        """Return close price."""
         return self.close_val
 
     def get_volume(self) -> int:
-        """Return integer bar volume."""
         return self.volume_val
 
-    def get_amount(self) -> None:
-        """Return notional amount (None for IB)."""
+    def get_amount(self) -> None:  # type: ignore[override]
         return None
 
-    def get_close_time(self) -> str | None:
-        """Return bar close timestamp string."""
+    def get_close_time(self) -> str | None:  # type: ignore[override]
         return self.date_val
 
     def get_bar_status(self) -> bool:
-        """Return bar completion flag."""
         return True
 
     def get_num_trades(self) -> int:
-        """Return trade/bar count."""
         return self.bar_count
 
     def get_wap(self) -> float:
-        """Return weighted average price."""
         return self.wap_val
 
     def get_all_data(self) -> dict[str, Any]:
-        """Return all normalized bar fields."""
         return {
             'exchange_name': self.exchange_name,
             'symbol_name': self.symbol_name,

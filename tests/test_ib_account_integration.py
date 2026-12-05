@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from importlib import import_module
-
 import pytest
 
-IbAccountData = import_module("bt_api_ib_web.containers.ib.ib_account").IbAccountData
+from bt_api_base.containers.accounts.account import AccountData
+from bt_api_base.containers.auto_init_mixin import FrozenContainerError
+from bt_api_ib_web.containers.ib.ib_account import IbAccountData
 
 
 class TestIbAccountData:
@@ -55,6 +55,18 @@ class TestIbAccountData:
 
         assert account.get_asset_type() == "FUT"
 
+    def test_account_data_inheritance_and_auto_init_freeze(self):
+        """Test real inheritance from bt_api_base AccountData + AutoInitMixin."""
+        account = IbAccountData(
+            {"AccountID": "U999999", "NetLiquidation": 25000},
+            has_been_json_encoded=True,
+        )
+        assert isinstance(account, AccountData)
+        assert account.get_event() == "AccountEvent"
+        assert account.get_total_wallet_balance() == 25000.0
+        assert account.get_account_id() == "U999999"
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+        account.freeze()
+        assert account.is_frozen()
+        with pytest.raises(FrozenContainerError):
+            account.net_liquidation = 0.0

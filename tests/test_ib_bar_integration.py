@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from importlib import import_module
-
 import pytest
 
-IbBarData = import_module("bt_api_ib_web.containers.ib.ib_bar").IbBarData
+from bt_api_base.containers.bars.bar import BarData
+from bt_api_ib_web.containers.ib.ib_bar import IbBarData
 
 
 class TestIbBarData:
@@ -56,11 +55,13 @@ class TestIbBarData:
         assert bar.get_exchange_name() == "IB"
 
     def test_bar_data_inheritance(self):
-        """Test that IbBarData inherits from BarData."""
-        bar = IbBarData({}, has_been_json_encoded=True)
+        """Test that IbBarData inherits from BarData and auto-initializes."""
+        bar = IbBarData({"open": 101.5, "close": 102.0}, has_been_json_encoded=True)
 
-        assert hasattr(bar, "bar_info")
-        assert hasattr(bar, "event")
+        assert isinstance(bar, BarData)
+        assert bar.get_event() == "BarEvent"
+        assert bar.get_close_price() == 102.0
+        assert repr(bar).startswith("IbBarData(")
 
 
 if __name__ == "__main__":
