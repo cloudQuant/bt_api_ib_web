@@ -2,11 +2,11 @@
 
 ## English
 
-`bt_api_ib_web` provides direct Client Portal feeds and typed containers for IB stocks and futures. `PluginLoader` explicitly registers the `STK` and `FUT` feeds by calling `register_plugin(registry)`.
+`bt_api_ib_web` provides direct Client Portal feeds and typed containers for IB stocks (`STK`), futures (`FUT`), options (`OPT`), and forex (`CASH`). `PluginLoader` explicitly registers `IB_WEB___STK`, `IB_WEB___FUT`, `IB_WEB___OPT`, and `IB_WEB___CASH` by calling `register_plugin(registry)`.
 
 TLS certificate verification is enabled by default (`verify_ssl=True`). For local self-signed Client Portal Gateways, pass `verify_ssl=False` or set `IB_WEB_VERIFY_SSL=false`.
 
-Package-level projections include account balance fields, Client Portal position aliases, market snapshot fields (`84`/`85`/`86`/`88`/`31`/`87`/`7059`/`70`/`71`/`7291`/`_updated`) with topic `conid`, Client Portal historical OHLC bar/order/trade containers, and direct contract search/details including futures multiplier and expiry. Direct feeds (`IbWebRequestDataStock`, `IbWebRequestDataFuture`, `IbWebRequestDataOption`, `IbWebRequestDataForex`) also expose full official IBKR Web API v1.0 domain mixins (Session & OAuth, Contracts/SecDef/FX, MarketData & HMDS, Orders/Modify/What-If/Combos/Algos, Portfolio/Ledger/PortfolioAnalyst, Scanners/Alerts/Watchlists/FYIs/FA/`/gw/api/v1/*`, and `async_*` queue methods) plus full Client Portal WebSocket channels (`smd`/`umd`, `sbd`/`ubd`, `smh`/`umh`, `sor`/`uor`, `spl`/`upl`, `str`/`utr`).
+Package-level projections (`bt_api_ib_web.containers`) include `IbAccountData`, `IbBarData`, `IbContract`, `IbGreeksData`, `IbOrderBookData`, `IbOrderData`, `IbPnlData`, `IbPositionData`, `IbScannerItemData`, `IbSymbolData`, `IbTickerData`, `IbTradeData`, and `IbWhatIfData` (with opt-in `as_container=True`). Direct feeds (`IbWebRequestDataStock`, `IbWebRequestDataFuture`, `IbWebRequestDataOption`, `IbWebRequestDataForex`) expose full official IBKR Web API v1.0 domain mixins (Session & OAuth, Contracts/SecDef/FX, MarketData & HMDS, Orders/Modify/What-If/Combos/Algos, Portfolio/Ledger/PortfolioAnalyst, Scanners/Alerts/Watchlists/FYIs/FA/`/gw/api/v1/*`, and `async_*` queue methods) plus full Client Portal WebSocket channels (`smd`/`umd`, `sbd`/`ubd`, `smh`/`umh`, `sor`/`uor`, `spl`/`upl`, `str`/`utr`).
 
 The legacy `IbWebGatewayAdapter` implementation and export have been removed. This package does not create ServiceHost MarketHub or complete `AccountObservation` projections, or claim a managed service integration. Live managed writes must go through `ServiceExecutionSession` and service-v2 after host integration.
 
@@ -14,7 +14,7 @@ See the README for requirements and supported projection details.
 
 ## 中文
 
-`bt_api_ib_web` 提供 IB 股票和期货的 Client Portal 直连 feed 与类型化容器。`PluginLoader` 通过显式调用 `register_plugin(registry)` 注册 `STK` 和 `FUT` feed。
+`bt_api_ib_web` 提供 IB 股票（`STK`）、期货（`FUT`）、期权（`OPT`）与外汇（`CASH`）的 Client Portal 直连 feed 与全套类型化容器。`PluginLoader` 通过显式调用 `register_plugin(registry)` 注册 `IB_WEB___STK`、`IB_WEB___FUT`、`IB_WEB___OPT` 与 `IB_WEB___CASH` 四类路由。
 
 默认启用 TLS 证书校验（`verify_ssl=True`）；若连接使用自签名证书的本地 Client Portal Gateway，可显式传入 `verify_ssl=False` 或配置 `IB_WEB_VERIFY_SSL=false`。
 
