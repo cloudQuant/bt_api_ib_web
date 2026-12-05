@@ -178,3 +178,25 @@ class TestIbBarData:
         assert result["open"] == 150.0
         assert result["close"] == 151.0
         assert result["volume"] == 1000000
+
+    def test_client_portal_short_keys_and_decimal_volume_strings(self):
+        bar = IbBarData(
+            {
+                "t": 1712217600000,
+                "o": 150.25,
+                "h": 152.75,
+                "l": 149.50,
+                "c": 151.00,
+                "v": "2500.0",
+            },
+            symbol_name="AAPL",
+            asset_type="STK",
+        )
+        bar.init_data()
+
+        assert bar.date_val == "1712217600000"
+        assert bar.get_open_price() == 150.25
+        assert bar.get_high_price() == 152.75
+        assert bar.get_low_price() == 149.50
+        assert bar.get_close_price() == 151.00
+        assert bar.get_volume() == 2500
