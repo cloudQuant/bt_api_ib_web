@@ -422,21 +422,23 @@ class IbWebRequestData(Feed):
             '/iserver/secdef/search', params={'symbol': symbol, 'secType': sec_type}
         )
 
-    def resolve_conid(self, symbol: str, sec_type: str = 'STK') -> Any:
-        """Resolve IB contract ID for symbol and security type."""
-        if sec_type == 'STK':
-            response = self.search_stocks(symbol)
-            if symbol in response:
-                entries = response[symbol]
-                if entries and isinstance(entries, list):
-                    contracts = entries[0].get('contracts', [])
-                    if contracts:
-                        return contracts[0].get('conid')
-        else:
-            response = self.search_contract(symbol, sec_type)
-            if response and isinstance(response, list):
-                return response[0].get('conid')
-        return None
+    def resolve_conid(self, symbol: str, sec_type: str = 'STK') -> int | None:
+        """Resolve IB contract ID case-insensitively with secdef fallback."""
+        requested = str(symbol or '').strip()
+        if not requested:
+            return None
+        normalized_sec = str(sec_type or getattr(self, 'asset_type', 'STK') or 'STK').strip().upper()
+        if normalized_sec == 'STK':
+            stock_contract = _first_stock_contract(requested, self.search_stocks(requested))
+            stock_conid = _coerce_positive_conid(
+                _first_mapping_value(stock_contract, 'conid', 'con_id', 'contract_id')
+            )
+            if stock_conid is not None:
+                return stock_conid
+        contract = _first_contract(self.search_contract(requested, normalized_sec))
+        return _coerce_positive_conid(
+            _first_mapping_value(contract, 'conid', 'con_id', 'contract_id')
+        )
 
     def get_symbol_info(self, symbol: Any, asset_type: str | None = None) -> dict[str, Any]:
         """Return IB contract metadata through the direct Client Portal API."""
@@ -538,27 +540,40 @@ class IbWebRequestData(Feed):
         return result
 
     def get_tick(self, symbol: Any, extra_data: Any = None, **kwargs: Any) -> Any:
-        """Fetch market data snapshot for symbol."""
+        """Fetch market data snapshot, skipping preflight sleep when fields are warm."""
         conid = self._resolve_conid_param(symbol, extra_data)
-        field_str = ','.join(
-            str(item)
-            for item in kwargs.get('fields', self._params.default_snapshot_fields)
-        )
-        params = {'conids': str(conid), 'fields': field_str}
-        self._get('/iserver/marketdata/snapshot', params=params)
-        time.sleep(0.5)
+        raw_fields = kwargs.get('fields')
+        if raw_fields is None:
+            raw_fields = self._params.default_snapshot_fields
+        requested_fields = [str(item).strip() for item in raw_fields if str(item).strip()]
+        params = {'conids': str(conid), 'fields': ','.join(requested_fields)}
+        subscribed = getattr(self, '_subscribed_conids', None)
+        if subscribed is None:
+            subscribed = set()
+            self._subscribed_conids = subscribed
+
         response = self._get('/iserver/marketdata/snapshot', params=params)
-        if isinstance(response, list) and response:
-            return response[0]
-        return response
+        first_row = response[0] if isinstance(response, list) and response else response
+        has_quote_fields = isinstance(first_row, dict) and any(
+            field in first_row and first_row[field] not in (None, '')
+            for field in requested_fields
+        )
+        if requested_fields and not has_quote_fields:
+            delay = float(kwargs.get('preflight_delay', 0.5))
+            if delay > 0:
+                time.sleep(delay)
+            response = self._get('/iserver/marketdata/snapshot', params=params)
+            first_row = response[0] if isinstance(response, list) and response else response
+        subscribed.add(int(conid))
+        return first_row
 
     def get_depth(
         self, symbol: Any, count: int = 5, extra_data: Any = None, **kwargs: Any
     ) -> Any:
         """Fetch top-of-book bid/ask quote snapshot."""
-        return self.get_tick(
-            symbol, extra_data=extra_data, fields=['84', '85', '86', '88'], **kwargs
-        )
+        call_kwargs = dict(kwargs)
+        call_kwargs['fields'] = ['84', '85', '86', '88']
+        return self.get_tick(symbol, extra_data=extra_data, **call_kwargs)
 
     def get_kline(
         self,
@@ -568,16 +583,42 @@ class IbWebRequestData(Feed):
         extra_data: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """Fetch historical OHLC bars."""
+        """Fetch historical OHLC bars with IBKR-valid bar width and lookback period."""
+        if isinstance(count, bool):
+            raise ValueError('count must be a positive integer')
+        bar_count = 100 if count is None else int(count)
+        if bar_count <= 0:
+            raise ValueError('count must be a positive integer')
         conid = self._resolve_conid_param(symbol, extra_data)
-        params = {
+        bar_size = str(
+            kwargs.get('bar') or self._params.kline_periods.get(period, period)
+        ).strip()
+        if not bar_size:
+            raise ValueError('period/bar is required')
+        explicit_duration = kwargs.get('duration') or (
+            extra_data.get('period')
+            if isinstance(extra_data, dict) and extra_data.get('period') not in (None, '')
+            else None
+        )
+        history_period = (
+            str(explicit_duration).strip()
+            if explicit_duration
+            else _derive_ib_history_period(period, bar_size, bar_count)
+        )
+        params: dict[str, Any] = {
             'conid': str(conid),
-            'period': self._params.kline_periods.get(period, period),
-            'bar': str(count or 100),
+            'period': history_period,
+            'bar': bar_size,
         }
         start_time = kwargs.get('start_time')
-        if start_time:
+        if start_time not in (None, ''):
             params['startTime'] = str(start_time)
+        outside_rth = kwargs.get(
+            'outside_rth',
+            extra_data.get('outside_rth') if isinstance(extra_data, dict) else None,
+        )
+        if outside_rth is not None:
+            params['outsideRth'] = 'true' if bool(outside_rth) else 'false'
         return self._get('/iserver/marketdata/history', params=params)
 
     def _handle_order_reply(
@@ -775,16 +816,27 @@ class IbWebRequestData(Feed):
         """Fetch recent trade executions."""
         return self._get('/iserver/account/trades')
 
-    def _resolve_conid_param(self, symbol: Any, extra_data: Any = None) -> Any:
+    def _resolve_conid_param(self, symbol: Any, extra_data: Any = None) -> int:
+        if isinstance(symbol, bool):
+            raise ValueError('Invalid symbol: boolean is not a valid symbol or conid')
+        if isinstance(extra_data, dict) and extra_data.get('conid') not in (None, ''):
+            explicit_conid = _coerce_positive_conid(extra_data['conid'])
+            if explicit_conid is None:
+                raise ValueError(f'Invalid conid: {extra_data["conid"]!r}')
+            return explicit_conid
         if isinstance(symbol, int):
+            if symbol <= 0:
+                raise ValueError(f'Invalid conid: {symbol}')
             return symbol
-        if isinstance(extra_data, dict) and 'conid' in extra_data:
-            return extra_data['conid']
-        try:
-            return int(symbol)
-        except (TypeError, ValueError):
-            pass
-        conid = self.resolve_conid(str(symbol), self.asset_type)
+        text = str(symbol or '').strip()
+        if not text:
+            raise ValueError('symbol is required')
+        if text.lstrip('+-').isdigit():
+            numeric = int(text)
+            if numeric <= 0:
+                raise ValueError(f'Invalid conid: {symbol!r}')
+            return numeric
+        conid = self.resolve_conid(text, getattr(self, 'asset_type', 'STK'))
         if conid is None:
             raise ValueError(f'Cannot resolve conid for symbol: {symbol}')
         return conid
@@ -969,3 +1021,56 @@ def _coerce_optional_float(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return parsed if math.isfinite(parsed) else None
+
+
+def _coerce_positive_conid(value: Any) -> int | None:
+    if isinstance(value, bool) or value in (None, ''):
+        return None
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _derive_ib_history_period(period: str, bar_size: str, count: int) -> str:
+    raw = str(period or '').strip()
+    bar = str(bar_size or '').strip()
+    if raw == '1M' or bar == '1m':
+        return f'{count}m' if count <= 12 else f'{math.ceil(count / 12)}y'
+    lower_bar = bar.lower()
+    match = re.fullmatch(r'(\d+)\s*(s|min|h|d|w|m)', lower_bar)
+    if not match:
+        return '1d'
+    amount = max(1, int(match.group(1)))
+    unit = match.group(2)
+    if unit == 's':
+        minutes = max(1, math.ceil((count * amount) / 60))
+        return f'{minutes}min' if minutes < 60 else f'{max(1, math.ceil(minutes / 390))}d'
+    if unit == 'min':
+        total_min = count * amount
+        days = max(1, math.ceil(total_min / 390))
+        if days <= 30:
+            return f'{days}d'
+        if days <= 365:
+            return f'{math.ceil(days / 30)}m'
+        return f'{math.ceil(days / 365)}y'
+    if unit == 'h':
+        total_hours = count * amount
+        days = max(1, math.ceil(total_hours / 6.5))
+        if days <= 30:
+            return f'{days}d'
+        if days <= 365:
+            return f'{math.ceil(days / 30)}m'
+        return f'{math.ceil(days / 365)}y'
+    if unit == 'd':
+        total_days = count * amount
+        if total_days <= 30:
+            return f'{total_days}d'
+        if total_days <= 252:
+            return f'{min(12, math.ceil(total_days / 21))}m'
+        return f'{math.ceil(total_days / 252)}y'
+    if unit == 'w':
+        total_weeks = count * amount
+        return f'{total_weeks}w' if total_weeks <= 52 else f'{math.ceil(total_weeks / 52)}y'
+    return '1d'
