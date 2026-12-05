@@ -30,6 +30,9 @@ from bt_api_ib_web.exchange_data import (
     validate_url_segment,
 )
 from bt_api_ib_web.runtime.browser_cookies import get_ibkr_cookies
+from bt_api_ib_web.runtime.mixins.contract_mixin import ContractMixin
+from bt_api_ib_web.runtime.mixins.market_data_mixin import MarketDataMixin
+from bt_api_ib_web.runtime.mixins.session_mixin import SessionMixin
 from bt_api_ib_web.runtime.session import (
     build_ib_web_auth_config,
     ensure_authenticated_session,
@@ -65,7 +68,12 @@ def _validate_bearer_token(token: Any) -> str:
     return stripped
 
 
-class IbWebRequestData(Feed):
+class IbWebRequestData(
+    SessionMixin,
+    ContractMixin,
+    MarketDataMixin,
+    Feed,
+):
     """Direct IB Client Portal request feed built on bt_api_base.feeds.feed.Feed."""
 
     DEFAULT_ASSET_TYPE = 'STK'
@@ -247,6 +255,9 @@ class IbWebRequestData(Feed):
         **kwargs: Any,
     ) -> Any:
         headers = self._build_headers()
+        extra_headers = kwargs.pop('headers', None)
+        if isinstance(extra_headers, dict):
+            headers.update(extra_headers)
         request_cookies = dict(kwargs.pop('cookies', {}) or {})
         if getattr(self, '_loaded_cookies', None):
             request_cookies = {**self._loaded_cookies, **request_cookies}
@@ -277,6 +288,12 @@ class IbWebRequestData(Feed):
 
     def _post(self, endpoint: str, json_data: Any = None, **kwargs: Any) -> Any:
         return self._request('POST', endpoint, json_data=json_data, **kwargs)
+
+    def _put(self, endpoint: str, json_data: Any = None, **kwargs: Any) -> Any:
+        return self._request('PUT', endpoint, json_data=json_data, **kwargs)
+
+    def _patch(self, endpoint: str, json_data: Any = None, **kwargs: Any) -> Any:
+        return self._request('PATCH', endpoint, json_data=json_data, **kwargs)
 
     def _delete(self, endpoint: str, **kwargs: Any) -> Any:
         return self._request('DELETE', endpoint, **kwargs)

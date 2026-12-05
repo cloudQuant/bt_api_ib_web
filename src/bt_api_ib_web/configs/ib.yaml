@@ -53,6 +53,10 @@ order_type_map:
   limit: LMT
   stop: STP
   stop_limit: STP_LMT
+  trail: TRAIL
+  trail_limit: TRAILLMT
+  moc: MOC
+  loc: LOC
 
 # 有效期映射
 tif_map:
@@ -60,6 +64,8 @@ tif_map:
   gtc: GTC
   ioc: IOC
   gtd: GTD
+  opg: OPG
+  fok: FOK
 
 # 合约类型映射
 sec_type_map:
@@ -187,6 +193,85 @@ _shared_rest_paths: &shared_rest_paths
   fyi_unread: "GET /fyi/unreadnumber"
   fyi_notifications: "GET /fyi/notifications"
   fyi_settings: "GET /fyi/settings"
+  # 扩展官方 Web API v1.0 端点
+  ssodh_init: "POST /iserver/auth/ssodh/init"
+  tickle: "POST /tickle"
+  logout: "POST /logout"
+  sso_validate: "GET /sso/validate"
+  trsrv_secdef: "GET /trsrv/secdef"
+  trsrv_schedule: "GET /trsrv/secdef/schedule"
+  trsrv_all_conids: "GET /trsrv/all-conids"
+  secdef_search_post: "POST /iserver/secdef/search"
+  secdef_bond_filters: "GET /iserver/secdef/bond-filters"
+  contract_info: "GET /iserver/contract/{conid}/info"
+  contract_info_and_rules: "GET /iserver/contract/{conid}/info-and-rules"
+  contract_algos: "GET /iserver/contract/{conid}/algos"
+  contract_rules: "POST /iserver/contract/rules"
+  currency_pairs: "GET /iserver/currency/pairs"
+  exchange_rate: "GET /iserver/exchangerate"
+  market_unsubscribe_post: "POST /iserver/marketdata/unsubscribe"
+  market_unsubscribe_all: "GET /iserver/marketdata/unsubscribeall"
+  regulatory_snapshot: "GET /md/regsnapshot"
+  hmds_history: "GET /hmds/history"
+  preview_order: "POST /iserver/account/{accountId}/orders/whatif"
+  query_order: "GET /iserver/account/order/status/{orderId}"
+  get_account_trades: "GET /iserver/account/trades"
+  server_notification: "POST /iserver/notification"
+  brokerage_accounts: "GET /iserver/accounts"
+  switch_account: "POST /iserver/account"
+  search_dynamic_account: "GET /iserver/account/search/{searchPattern}"
+  set_dynamic_account: "POST /iserver/dynaccount"
+  account_pnl_partitioned: "GET /iserver/account/pnl/partitioned"
+  iserver_account_summary: "GET /iserver/account/{accountId}/summary"
+  iserver_summary_available_funds: "GET /iserver/account/{accountId}/summary/available_funds"
+  iserver_summary_balances: "GET /iserver/account/{accountId}/summary/balances"
+  iserver_summary_margins: "GET /iserver/account/{accountId}/summary/margins"
+  iserver_summary_market_value: "GET /iserver/account/{accountId}/summary/market_value"
+  signatures_and_owners: "GET /acesws/{accountId}/signatures-and-owners"
+  portfolio_subaccounts2: "GET /portfolio/subaccounts2"
+  portfolio_account_meta: "GET /portfolio/{accountId}/meta"
+  portfolio_allocation: "GET /portfolio/{accountId}/allocation"
+  portfolio_allocation_all: "POST /portfolio/allocation"
+  portfolio_positions_page: "GET /portfolio/{accountId}/positions/{pageId}"
+  portfolio_positions_v2: "GET /portfolio2/{accountId}/positions"
+  portfolio_position_by_conid: "GET /portfolio/{accountId}/position/{conid}"
+  portfolio_positions_by_conid_all: "GET /portfolio/positions/{conid}"
+  portfolio_combo_positions: "GET /portfolio/{accountId}/combo/positions"
+  portfolio_positions_invalidate: "POST /portfolio/{accountId}/positions/invalidate"
+  pa_performance: "POST /pa/performance"
+  pa_allperiods: "POST /pa/allperiods/{accountId}"
+  pa_transactions: "POST /pa/transactions"
+  iserver_scanner_params: "GET /iserver/scanner/params"
+  iserver_scanner_run: "POST /iserver/scanner/run"
+  hmds_scanner_params: "GET /hmds/scanner/params"
+  hmds_scanner_run: "POST /hmds/scanner/run"
+  account_alerts: "GET /iserver/account/{accountId}/alerts"
+  create_alert: "POST /iserver/account/{accountId}/alert"
+  alert_details: "GET /iserver/account/alert/{alertId}"
+  activate_alert: "POST /iserver/account/{accountId}/alert/activate"
+  delete_alert: "DELETE /iserver/account/{accountId}/alert/{alertId}"
+  mta_alert: "GET /iserver/account/mta"
+  watchlists: "GET /iserver/watchlists"
+  watchlist: "GET /iserver/watchlist"
+  create_watchlist: "POST /iserver/watchlist"
+  delete_watchlist: "DELETE /iserver/watchlist"
+  allocation_accounts: "GET /iserver/account/allocation/accounts"
+  allocation_groups: "GET /iserver/account/allocation/group"
+  allocation_group_single: "POST /iserver/account/allocation/group/single"
+  create_allocation_group: "POST /iserver/account/allocation/group"
+  update_allocation_group: "PUT /iserver/account/allocation/group"
+  delete_allocation_group: "POST /iserver/account/allocation/group/delete"
+  allocation_presets: "GET /iserver/account/allocation/presets"
+  set_allocation_presets: "POST /iserver/account/allocation/presets"
+  fyi_notifications_more: "GET /fyi/notifications/more"
+  fyi_mark_notification_read: "PUT /fyi/notifications/{notificationId}"
+  fyi_update_setting: "POST /fyi/settings/{typecode}"
+  fyi_disclaimer: "GET /fyi/disclaimer/{typecode}"
+  fyi_mark_disclaimer_read: "PUT /fyi/disclaimer/{typecode}"
+  fyi_delivery_options: "GET /fyi/deliveryoptions"
+  fyi_delivery_email: "PUT /fyi/deliveryoptions/email"
+  fyi_delivery_device: "POST /fyi/deliveryoptions/device"
+  fyi_delete_device: "DELETE /fyi/deliveryoptions/{deviceId}"
 
 # ═══════════════════════════════════════════════════════════════
 # Asset Types
