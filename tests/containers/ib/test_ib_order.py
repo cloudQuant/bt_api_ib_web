@@ -268,3 +268,35 @@ class TestIbOrderStatusMap:
         assert IB_ORDER_STATUS_MAP["Filled"] == OrderStatus.COMPLETED
         assert IB_ORDER_STATUS_MAP["Cancelled"] == OrderStatus.CANCELED
         assert IB_ORDER_STATUS_MAP["Inactive"] == OrderStatus.REJECTED
+
+    def test_client_portal_order_aliases_and_null_guards(self):
+        order = IbOrderData(
+            {
+                "order_id": "7788",
+                "cOID": "coid-alpha",
+                "ticker": "ESZ6",
+                "side": "SELL",
+                "order_type": None,
+                "origOrderType": "STP",
+                "price": 5025.5,
+                "filledQuantity": 1,
+                "remainingQuantity": 2,
+                "avgPrice": 5026.0,
+                "timeInForce": "GTC",
+                "order_status": "canceled",
+                "lastExecutionTime": "20261205-09:30:00",
+            }
+        )
+        order.init_data()
+
+        assert order.get_order_id() == "7788"
+        assert order.get_client_order_id() == "coid-alpha"
+        assert order.get_symbol_name() == "ESZ6"
+        assert order.get_order_side() == "sell"
+        assert order.get_order_type() == "STP"
+        assert order.get_order_price() == 5025.5
+        assert order.get_order_size() == 3.0
+        assert order.get_executed_qty() == 1.0
+        assert order.get_order_avg_price() == 5026.0
+        assert order.get_order_time_in_force() == "GTC"
+        assert order.get_order_status() == OrderStatus.CANCELED

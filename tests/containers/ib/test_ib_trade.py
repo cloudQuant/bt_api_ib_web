@@ -201,3 +201,35 @@ class TestIbTradeData:
         assert result["side"] == "BOT"
         assert result["shares"] == 100
         assert result["price"] == 150.0
+
+    def test_client_portal_trade_buy_sell_codes_and_aliases(self):
+        buy_trade = IbTradeData(
+            {
+                "execution_id": "exec-cp-1",
+                "order_id": "901",
+                "order_ref": "client-ref-1",
+                "symbol": "AAPL",
+                "side": "B",
+                "size": 25,
+                "price": "182.5",
+                "trade_time": "20261205-14:00:00",
+                "commission": "1.25",
+                "commission_currency": "EUR",
+            }
+        )
+        buy_trade.init_data()
+
+        assert buy_trade.get_trade_id() == "exec-cp-1"
+        assert buy_trade.get_order_id() == "901"
+        assert buy_trade.get_client_order_id() == "client-ref-1"
+        assert buy_trade.get_symbol_name() == "AAPL"
+        assert buy_trade.get_trade_side() == "buy"
+        assert buy_trade.get_trade_volume() == 25.0
+        assert buy_trade.get_trade_price() == 182.5
+        assert buy_trade.get_trade_fee() == 1.25
+        assert buy_trade.get_trade_fee_symbol() == "EUR"
+
+        sell_trade = IbTradeData({"side": "S"}).init_data()
+        assert sell_trade.get_trade_side() == "sell"
+        explicit_buy = IbTradeData({"side": "BUY"}).init_data()
+        assert explicit_buy.get_trade_side() == "buy"
