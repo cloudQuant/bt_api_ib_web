@@ -1,6 +1,8 @@
 """Direct Client Portal REST request feeds for Interactive Brokers Web API."""
 from __future__ import annotations
 
+import math
+import re
 import threading
 import time
 from typing import Any
@@ -578,15 +580,31 @@ class IbWebRequestData(Feed):
             params['startTime'] = str(start_time)
         return self._get('/iserver/marketdata/history', params=params)
 
-    def _handle_order_reply(self, response: Any) -> Any:
-        if isinstance(response, list) and response:
-            first = response[0]
-            if isinstance(first, dict) and 'id' in first and 'message' in first:
-                reply_id = _validate_url_segment('reply_id', first['id'])
-                return self._post(
-                    f'/iserver/reply/{reply_id}', json_data={'confirmed': True}
-                )
-        return response
+    def _handle_order_reply(
+        self,
+        response: Any,
+        *,
+        auto_confirm: bool = True,
+        max_replies: int = 5,
+    ) -> Any:
+        if not auto_confirm:
+            return response
+        seen_ids: set[str] = set()
+        current = response
+        for _ in range(max(0, max_replies)):
+            if not (isinstance(current, list) and current):
+                break
+            first = current[0]
+            if not (isinstance(first, dict) and 'id' in first and 'message' in first):
+                break
+            reply_id = _validate_url_segment('reply_id', first['id'])
+            if reply_id in seen_ids:
+                break
+            seen_ids.add(reply_id)
+            current = self._post(
+                f'/iserver/reply/{reply_id}', json_data={'confirmed': True}
+            )
+        return current
 
     def _get_account_id(self, extra_data: Any = None) -> str:
         if isinstance(extra_data, dict) and extra_data.get('account_id'):
@@ -594,6 +612,72 @@ class IbWebRequestData(Feed):
         if getattr(self, 'account_id', None):
             return _validate_url_segment('account_id', self.account_id)
         raise ValueError('account_id is required.')
+
+    def _build_order_payload(
+        self,
+        symbol: Any,
+        volume: Any,
+        price: Any,
+        order_type: str = 'buy-limit',
+        client_order_id: str | None = None,
+        extra_data: Any = None,
+    ) -> dict[str, Any]:
+        conid = self._resolve_conid_param(symbol, extra_data)
+        side, ib_order_type = self._parse_order_type(order_type, extra_data=extra_data)
+        quantity = _coerce_positive_quantity(volume)
+        raw_tif = (
+            extra_data.get('tif', 'DAY')
+            if isinstance(extra_data, dict) and extra_data.get('tif') not in (None, '')
+            else 'DAY'
+        )
+        tif_str = str(raw_tif).strip()
+        if not tif_str or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in tif_str):
+            raise ValueError('Invalid tif')
+        tif = self._params.tif_map.get(tif_str.lower(), tif_str.upper())
+
+        order: dict[str, Any] = {
+            'conid': conid,
+            'side': side,
+            'orderType': ib_order_type,
+            'quantity': quantity,
+            'tif': tif,
+        }
+        aux_raw = (
+            extra_data.get('aux_price')
+            if isinstance(extra_data, dict)
+            else None
+        )
+        if ib_order_type == 'LMT':
+            if price in (None, ''):
+                raise ValueError('Limit order requires price')
+            order['price'] = _coerce_finite_price('price', price)
+        elif ib_order_type == 'STP_LMT':
+            if price in (None, ''):
+                raise ValueError('Stop-limit order requires price')
+            if aux_raw in (None, ''):
+                raise ValueError('Stop-limit order requires extra_data["aux_price"]')
+            order['price'] = _coerce_finite_price('price', price)
+            order['auxPrice'] = _coerce_finite_price('aux_price', aux_raw)
+        elif ib_order_type == 'STP':
+            has_price = price not in (None, '')
+            has_aux = aux_raw not in (None, '')
+            if not has_price and not has_aux:
+                raise ValueError('Stop order requires price or extra_data["aux_price"]')
+            if has_price:
+                order['price'] = _coerce_finite_price('price', price)
+            if has_aux:
+                parsed_aux = _coerce_finite_price('aux_price', aux_raw)
+                order['auxPrice'] = parsed_aux
+                order.setdefault('price', parsed_aux)
+        elif ib_order_type != 'MKT' and price not in (None, ''):
+            order['price'] = _coerce_finite_price('price', price)
+
+        if client_order_id is not None and client_order_id != '':
+            coid = str(client_order_id).strip()
+            if not coid or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in coid):
+                raise ValueError('Invalid client_order_id')
+            order['cOID'] = coid
+        return order
 
     def make_order(
         self,
@@ -607,33 +691,26 @@ class IbWebRequestData(Feed):
         extra_data: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """Submit an order to Client Portal."""
-        conid = self._resolve_conid_param(symbol, extra_data)
+        """Submit a validated single order to Client Portal."""
         account_id = self._get_account_id(extra_data)
-        side, ib_order_type = self._parse_order_type(order_type)
-        tif = extra_data.get('tif', 'DAY') if isinstance(extra_data, dict) else 'DAY'
-        order = {
-            'conid': conid,
-            'side': side,
-            'orderType': ib_order_type,
-            'quantity': volume,
-            'tif': tif,
-        }
-        if ib_order_type in {'LMT', 'STP_LMT'} and price not in (None, ''):
-            order['price'] = price
-        if (
-            ib_order_type in {'STP', 'STP_LMT'}
-            and isinstance(extra_data, dict)
-            and extra_data.get('aux_price')
-        ):
-            order['auxPrice'] = extra_data['aux_price']
-        if client_order_id:
-            order['cOID'] = client_order_id
+        order = self._build_order_payload(
+            symbol=symbol,
+            volume=volume,
+            price=price,
+            order_type=order_type,
+            client_order_id=client_order_id,
+            extra_data=extra_data,
+        )
+        auto_confirm = bool(
+            extra_data.get('auto_confirm', True)
+            if isinstance(extra_data, dict)
+            else kwargs.get('auto_confirm', True)
+        )
         response = self._post(
             f'/iserver/account/{account_id}/orders',
             json_data={'orders': [order]},
         )
-        return self._handle_order_reply(response)
+        return self._handle_order_reply(response, auto_confirm=auto_confirm)
 
     def cancel_order(
         self, symbol: Any, order_id: Any, extra_data: Any = None, **kwargs: Any
@@ -712,25 +789,61 @@ class IbWebRequestData(Feed):
             raise ValueError(f'Cannot resolve conid for symbol: {symbol}')
         return conid
 
-    def _parse_order_type(self, order_type: str) -> tuple[str, str]:
-        value = order_type.lower()
-        side = (
-            'BUY'
-            if value.startswith('buy')
-            else 'SELL'
-            if value.startswith('sell')
-            else 'BUY'
-        )
-        if 'market' in value:
-            ib_type = 'MKT'
-        elif 'stop_limit' in value or 'stop-limit' in value:
-            ib_type = 'STP_LMT'
-        elif 'stop' in value:
-            ib_type = 'STP'
-        elif 'limit' in value:
-            ib_type = 'LMT'
+    def _parse_order_type(
+        self, order_type: str, extra_data: Any = None
+    ) -> tuple[str, str]:
+        if not isinstance(order_type, str) or not order_type.strip():
+            raise ValueError(f'Invalid order_type: {order_type!r}')
+        tokens = [
+            tok
+            for tok in re.split(r'[-_\s]+', order_type.strip().lower())
+            if tok
+        ]
+        side: str | None = None
+        if tokens and tokens[0] in {'buy', 'bot'}:
+            side = 'BUY'
+            type_tokens = tokens[1:]
+        elif tokens and tokens[0] in {'sell', 'sld'}:
+            side = 'SELL'
+            type_tokens = tokens[1:]
         else:
-            ib_type = self._params.order_type_map.get(value, value.upper())
+            raw_side = (
+                str(extra_data.get('side', '')).strip().upper()
+                if isinstance(extra_data, dict)
+                else ''
+            )
+            if raw_side in {'BUY', 'BOT'}:
+                side = 'BUY'
+            elif raw_side in {'SELL', 'SLD'}:
+                side = 'SELL'
+            else:
+                raise ValueError(
+                    f'Invalid order side in order_type {order_type!r}; expected buy-* or sell-*'
+                )
+            type_tokens = tokens
+
+        if not type_tokens:
+            raise ValueError(f'Missing order type kind in {order_type!r}')
+
+        type_key = '_'.join(type_tokens)
+        canonical_map = {
+            'market': 'MKT',
+            'mkt': 'MKT',
+            'limit': 'LMT',
+            'lmt': 'LMT',
+            'stop': 'STP',
+            'stp': 'STP',
+            'stop_limit': 'STP_LMT',
+            'stp_lmt': 'STP_LMT',
+            'trail': 'TRAIL',
+            'moc': 'MOC',
+            'loc': 'LOC',
+        }
+        ib_type = canonical_map.get(type_key) or self._params.order_type_map.get(
+            type_key
+        )
+        if not ib_type:
+            raise ValueError(f'Unsupported order_type: {order_type!r}')
         return side, ib_type
 
 
@@ -754,6 +867,36 @@ class IbWebRequestDataFuture(IbWebRequestData):
         self.asset_type = kwargs.get('asset_type', 'FUT')
         self._params = IbWebExchangeDataFuture()
         self._params.rest_url = self.base_url
+
+
+def _coerce_positive_quantity(value: Any) -> int | float:
+    if isinstance(value, bool) or value in (None, ''):
+        raise ValueError('Order volume must be a positive number')
+    try:
+        parsed = float(str(value).replace(',', '').strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'Invalid order volume: {value!r}') from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise ValueError('Order volume must be a positive finite number')
+    if isinstance(value, int):
+        return value
+    return (
+        int(parsed)
+        if parsed.is_integer() and isinstance(value, str) and '.' not in value
+        else parsed
+    )
+
+
+def _coerce_finite_price(name: str, value: Any) -> float:
+    if isinstance(value, bool) or value in (None, ''):
+        raise ValueError(f'Invalid {name}')
+    try:
+        parsed = float(str(value).replace(',', '').strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'Invalid {name}: {value!r}') from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f'{name} must be finite')
+    return parsed
 
 
 def _first_mapping(value: Any) -> dict[str, Any]:
@@ -822,6 +965,7 @@ def _coerce_optional_float(value: Any) -> float | None:
     if isinstance(value, bool) or value in (None, ''):
         return None
     try:
-        return float(str(value).replace(',', '').strip())
+        parsed = float(str(value).replace(',', '').strip())
     except (TypeError, ValueError):
         return None
+    return parsed if math.isfinite(parsed) else None
