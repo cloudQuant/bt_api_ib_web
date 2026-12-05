@@ -152,6 +152,8 @@ class OrderMixin:
         client_order_id: str | None = None,
         orders: list[dict[str, Any]] | None = None,
         extra_data: Any = None,
+        *,
+        as_container: bool = False,
         **kwargs: Any,
     ) -> Any:
         """Preview margin, equity, and commission impact via POST /iserver/account/{accountId}/orders/whatif."""
@@ -169,10 +171,19 @@ class OrderMixin:
                     extra_data=extra_data,
                 )
             ]
-        return self._post(
+        resp = self._post(
             f'/iserver/account/{account_id}/orders/whatif',
             json_data={'orders': built_orders},
         )
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_whatif import IbWhatIfData
+
+        return IbWhatIfData(
+            resp,
+            symbol_name=symbol,
+            asset_type=getattr(self, 'asset_type', 'STK'),
+        ).init_data()
 
     def whatif_order(
         self,
@@ -183,6 +194,8 @@ class OrderMixin:
         client_order_id: str | None = None,
         orders: list[dict[str, Any]] | None = None,
         extra_data: Any = None,
+        *,
+        as_container: bool = False,
         **kwargs: Any,
     ) -> Any:
         """Alias for preview_order matching IBKR What-If endpoint naming."""
@@ -194,6 +207,7 @@ class OrderMixin:
             client_order_id=client_order_id,
             orders=orders,
             extra_data=extra_data,
+            as_container=as_container,
             **kwargs,
         )
 

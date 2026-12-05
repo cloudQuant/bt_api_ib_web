@@ -605,7 +605,14 @@ class IbWebRequestData(
                     self._symbol_info_cache[alias] = dict(result)
         return result
 
-    def get_tick(self, symbol: Any, extra_data: Any = None, **kwargs: Any) -> Any:
+    def get_tick(
+        self,
+        symbol: Any,
+        extra_data: Any = None,
+        *,
+        as_container: bool = False,
+        **kwargs: Any,
+    ) -> Any:
         conid = self._resolve_conid_param(symbol, extra_data)
         raw_fields = kwargs.get('fields', self._params.default_snapshot_fields)
         requested_fields = [str(item).strip() for item in raw_fields if str(item).strip()]
@@ -628,14 +635,36 @@ class IbWebRequestData(
             response = self._get('/iserver/marketdata/snapshot', params=params)
             first_row = response[0] if isinstance(response, list) and response else response
         subscribed.add(int(conid))
-        return first_row
+        if not as_container:
+            return first_row
+        from bt_api_ib_web.containers.ib.ib_ticker import IbTickerData
+
+        return IbTickerData(
+            first_row, symbol_name=symbol, asset_type=self.asset_type
+        ).init_data()
 
     def get_depth(
-        self, symbol: Any, count: int = 5, extra_data: Any = None, **kwargs: Any
+        self,
+        symbol: Any,
+        count: int = 5,
+        extra_data: Any = None,
+        *,
+        as_container: bool = False,
+        **kwargs: Any,
     ) -> Any:
-        return self.get_tick(
-            symbol, extra_data=extra_data, **{**kwargs, 'fields': ['84', '85', '86', '88']}
+        row = self.get_tick(
+            symbol,
+            extra_data=extra_data,
+            as_container=False,
+            **{**kwargs, 'fields': ['84', '85', '86', '88']},
         )
+        if not as_container:
+            return row
+        from bt_api_ib_web.containers.ib.ib_orderbook import IbOrderBookData
+
+        return IbOrderBookData(
+            row, symbol_name=symbol, asset_type=self.asset_type
+        ).init_data()
 
     def get_kline(
         self,
@@ -643,6 +672,8 @@ class IbWebRequestData(
         period: str,
         count: int = 100,
         extra_data: Any = None,
+        *,
+        as_container: bool = False,
         **kwargs: Any,
     ) -> Any:
         if isinstance(count, bool):
@@ -680,7 +711,17 @@ class IbWebRequestData(
         )
         if outside_rth is not None:
             params['outsideRth'] = 'true' if bool(outside_rth) else 'false'
-        return self._get('/iserver/marketdata/history', params=params)
+        resp = self._get('/iserver/marketdata/history', params=params)
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_bar import IbBarData
+
+        bars = resp.get('data', []) if isinstance(resp, dict) else (resp if isinstance(resp, list) else [])
+        return [
+            IbBarData(item, symbol_name=symbol, asset_type=self.asset_type).init_data()
+            for item in bars
+            if isinstance(item, dict)
+        ]
 
     def _handle_order_reply(
         self, response: Any, *, auto_confirm: bool = True, max_replies: int = 5
@@ -896,11 +937,24 @@ class IbWebRequestData(
         return self.make_orders(orders, extra_data=extra_data, **kwargs)
 
     def query_order(
-        self, symbol: Any, order_id: Any, extra_data: Any = None, **kwargs: Any
+        self,
+        symbol: Any,
+        order_id: Any,
+        extra_data: Any = None,
+        *,
+        as_container: bool = False,
+        **kwargs: Any,
     ) -> Any:
-        return self._get(
+        resp = self._get(
             f'/iserver/account/order/status/{validate_url_segment("order_id", order_id)}'
         )
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_order import IbOrderData
+
+        return IbOrderData(
+            resp, symbol_name=symbol, asset_type=self.asset_type
+        ).init_data()
 
     def cancel_order(
         self, symbol: Any, order_id: Any, extra_data: Any = None, **kwargs: Any
@@ -912,7 +966,9 @@ class IbWebRequestData(
     def cancel_all(
         self, symbol: Any = None, extra_data: Any = None, **kwargs: Any
     ) -> list[Any]:
-        payload = self.get_open_orders(symbol=symbol, extra_data=extra_data, **kwargs)
+        payload = self.get_open_orders(
+            symbol=symbol, extra_data=extra_data, as_container=False, **kwargs
+        )
         rows = (
             payload.get('orders', [])
             if isinstance(payload, dict)
@@ -954,7 +1010,12 @@ class IbWebRequestData(
         return results
 
     def get_open_orders(
-        self, symbol: Any = None, extra_data: Any = None, **kwargs: Any
+        self,
+        symbol: Any = None,
+        extra_data: Any = None,
+        *,
+        as_container: bool = False,
+        **kwargs: Any,
     ) -> Any:
         params: dict[str, Any] = {'force': 'true'}
         account_override = (
@@ -966,10 +1027,25 @@ class IbWebRequestData(
             params['accountId'] = validate_url_segment('account_id', account_override)
         if isinstance(extra_data, dict) and 'filters' in extra_data:
             params['filters'] = extra_data['filters']
-        return self._get('/iserver/account/orders', params=params)
+        resp = self._get('/iserver/account/orders', params=params)
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_order import IbOrderData
+
+        rows = resp.get('orders', []) if isinstance(resp, dict) else (resp if isinstance(resp, list) else [])
+        return [
+            IbOrderData(item, symbol_name=symbol, asset_type=self.asset_type).init_data()
+            for item in rows
+            if isinstance(item, dict)
+        ]
 
     def get_position(
-        self, symbol: Any = None, extra_data: Any = None, **kwargs: Any
+        self,
+        symbol: Any = None,
+        extra_data: Any = None,
+        *,
+        as_container: bool = False,
+        **kwargs: Any,
     ) -> Any:
         account_id = self._get_account_id(extra_data)
         raw_page_id = kwargs.get(
@@ -983,7 +1059,7 @@ class IbWebRequestData(
         if symbol not in (None, '', 'ALL') and isinstance(positions, list):
             target = str(symbol).strip().upper()
             target_conid = _coerce_positive_conid(symbol)
-            return [
+            positions = [
                 row
                 for row in positions
                 if isinstance(row, dict)
@@ -996,17 +1072,46 @@ class IbWebRequestData(
                     == target
                 )
             ]
-        return positions
+        if not as_container:
+            return positions
+        from bt_api_ib_web.containers.ib.ib_position import IbPositionData
+
+        rows = positions if isinstance(positions, list) else ([positions] if isinstance(positions, dict) else [])
+        return [
+            IbPositionData(item, symbol_name=symbol, asset_type=self.asset_type).init_data()
+            for item in rows
+            if isinstance(item, dict)
+        ]
 
     def get_account(
-        self, symbol: str = 'ALL', extra_data: Any = None, **kwargs: Any
+        self,
+        symbol: str = 'ALL',
+        extra_data: Any = None,
+        *,
+        as_container: bool = False,
+        **kwargs: Any,
     ) -> Any:
-        return self._get(f'/iserver/account/{self._get_account_id(extra_data)}/summary')
+        resp = self._get(f'/iserver/account/{self._get_account_id(extra_data)}/summary')
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_account import IbAccountData
+
+        return IbAccountData(resp, symbol_name=symbol, asset_type=self.asset_type).init_data()
 
     def get_balance(
-        self, symbol: Any = None, extra_data: Any = None, **kwargs: Any
+        self,
+        symbol: Any = None,
+        extra_data: Any = None,
+        *,
+        as_container: bool = False,
+        **kwargs: Any,
     ) -> Any:
-        return self._get(f'/iserver/account/{self._get_account_id(extra_data)}/summary')
+        resp = self._get(f'/iserver/account/{self._get_account_id(extra_data)}/summary')
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_account import IbAccountData
+
+        return IbAccountData(resp, symbol_name=symbol, asset_type=self.asset_type).init_data()
 
     def get_deals(
         self,
@@ -1015,6 +1120,8 @@ class IbWebRequestData(
         start_time: Any = None,
         end_time: Any = None,
         extra_data: Any = None,
+        *,
+        as_container: bool = False,
         **kwargs: Any,
     ) -> Any:
         params: dict[str, Any] = {}
@@ -1033,7 +1140,17 @@ class IbWebRequestData(
             if parsed_days is None or parsed_days <= 0:
                 raise ValueError('days must be a positive integer')
             params['days'] = str(parsed_days)
-        return self._get('/iserver/account/trades', params=params or None)
+        resp = self._get('/iserver/account/trades', params=params or None)
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_trade import IbTradeData
+
+        rows = resp if isinstance(resp, list) else ([resp] if isinstance(resp, dict) else [])
+        return [
+            IbTradeData(item, symbol_name=symbol, asset_type=self.asset_type).init_data()
+            for item in rows
+            if isinstance(item, dict)
+        ]
 
     def _resolve_conid_param(self, symbol: Any, extra_data: Any = None) -> int:
         if isinstance(symbol, bool):

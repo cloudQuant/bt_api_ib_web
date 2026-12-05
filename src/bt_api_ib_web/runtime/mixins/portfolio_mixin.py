@@ -71,10 +71,19 @@ class PortfolioMixin:
         return self._post('/iserver/dynaccount', json_data={'acctId': safe_acct})
 
     def get_account_pnl_partitioned(
-        self, extra_data: Any = None, **kwargs: Any
+        self,
+        extra_data: Any = None,
+        *,
+        as_container: bool = False,
+        **kwargs: Any,
     ) -> Any:
         """Fetch partitioned real-time daily and unrealized PnL via GET /iserver/account/pnl/partitioned."""
-        return self._get('/iserver/account/pnl/partitioned')
+        resp = self._get('/iserver/account/pnl/partitioned')
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_pnl import IbPnlData
+
+        return IbPnlData.from_partitioned_response(resp)
 
     def get_account_summary_available_funds(
         self, extra_data: Any = None, **kwargs: Any
@@ -139,10 +148,21 @@ class PortfolioMixin:
         acct = self._get_account_id(extra_data)
         return self._get(f'/portfolio/{acct}/meta')
 
-    def get_portfolio_summary(self, extra_data: Any = None, **kwargs: Any) -> Any:
+    def get_portfolio_summary(
+        self,
+        extra_data: Any = None,
+        *,
+        as_container: bool = False,
+        **kwargs: Any,
+    ) -> Any:
         """Fetch full 45-135 key portfolio summary via GET /portfolio/{accountId}/summary."""
         acct = self._get_account_id(extra_data)
-        return self._get(f'/portfolio/{acct}/summary')
+        resp = self._get(f'/portfolio/{acct}/summary')
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_account import IbAccountData
+
+        return IbAccountData(resp).init_data()
 
     def get_portfolio_ledger(self, extra_data: Any = None, **kwargs: Any) -> Any:
         """Fetch per-currency cash ledger balances via GET /portfolio/{accountId}/ledger."""
@@ -172,6 +192,8 @@ class PortfolioMixin:
         sort: str | None = None,
         direction: str | None = None,
         extra_data: Any = None,
+        *,
+        as_container: bool = False,
         **kwargs: Any,
     ) -> Any:
         """Fetch uncached near-real-time positions via GET /portfolio2/{accountId}/positions."""
@@ -183,7 +205,13 @@ class PortfolioMixin:
             params['sort'] = str(sort).strip()
         if direction not in (None, ''):
             params['direction'] = str(direction).strip()
-        return self._get(f'/portfolio2/{acct}/positions', params=params or None)
+        resp = self._get(f'/portfolio2/{acct}/positions', params=params or None)
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_position import IbPositionData
+
+        rows = resp if isinstance(resp, list) else ([resp] if isinstance(resp, dict) else [])
+        return [IbPositionData(item).init_data() for item in rows if isinstance(item, dict)]
 
     def get_position_by_conid(
         self, symbol: Any, extra_data: Any = None, **kwargs: Any

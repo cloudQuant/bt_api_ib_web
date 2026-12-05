@@ -54,6 +54,8 @@ class ScannerAlertsMixin:
         filter_list: list[dict[str, Any]] | None = None,
         size: int | str | None = None,
         extra_data: Any = None,
+        *,
+        as_container: bool = False,
         **kwargs: Any,
     ) -> Any:
         """Run an IServer market scanner via POST /iserver/scanner/run."""
@@ -69,7 +71,12 @@ class ScannerAlertsMixin:
             for key in ('sec_type', 'secType'):
                 if extra_data.get(key) not in (None, ''):
                     payload['sec_type'] = str(extra_data[key]).strip()
-        return self._post('/iserver/scanner/run', json_data=payload)
+        resp = self._post('/iserver/scanner/run', json_data=payload)
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_scanner import IbScannerItemData
+
+        return IbScannerItemData.from_scanner_response(resp)
 
     def get_hmds_scanner_params(self, extra_data: Any = None, **kwargs: Any) -> Any:
         """Fetch HMDS market scanner parameters via GET /hmds/scanner/params."""
@@ -85,6 +92,8 @@ class ScannerAlertsMixin:
         max_items: int | None = None,
         delayed_locations: str | None = None,
         extra_data: Any = None,
+        *,
+        as_container: bool = False,
         **kwargs: Any,
     ) -> Any:
         """Run an HMDS market scanner via POST /hmds/scanner/run."""
@@ -105,7 +114,12 @@ class ScannerAlertsMixin:
             payload['delayedLocations'] = _require_non_empty_str(
                 'delayed_locations', delayed_locations
             )
-        return self._post('/hmds/scanner/run', json_data=payload)
+        resp = self._post('/hmds/scanner/run', json_data=payload)
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_scanner import IbScannerItemData
+
+        return IbScannerItemData.from_scanner_response(resp)
 
     # ── Price & Trading Alerts ───────────────────────────────────────────────
     def get_alerts(

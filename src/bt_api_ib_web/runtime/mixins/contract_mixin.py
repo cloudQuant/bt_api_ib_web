@@ -85,25 +85,46 @@ class ContractMixin:
         return self._get('/trsrv/all-conids', params=params)
 
     def get_contract_info(
-        self, conid: Any, extra_data: Any = None, **kwargs: Any
+        self,
+        conid: Any,
+        extra_data: Any = None,
+        *,
+        as_container: bool = False,
+        **kwargs: Any,
     ) -> Any:
         """Fetch contract details by conid via GET /iserver/contract/{conid}/info."""
         resolved = self._resolve_conid_param(conid, extra_data)
-        return self._get(f'/iserver/contract/{resolved}/info')
+        resp = self._get(f'/iserver/contract/{resolved}/info')
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_symbol import IbSymbolData
+
+        return IbSymbolData(
+            resp, symbol_name=conid, asset_type=getattr(self, 'asset_type', 'STK')
+        ).init_data()
 
     def get_contract_info_and_rules(
         self,
         conid: Any,
         is_buy: bool = True,
         extra_data: Any = None,
+        *,
+        as_container: bool = False,
         **kwargs: Any,
     ) -> Any:
         """Fetch combined contract info and trading rules via GET /iserver/contract/{conid}/info-and-rules."""
         resolved = self._resolve_conid_param(conid, extra_data)
         params = {'isBuy': 'true' if bool(is_buy) else 'false'}
-        return self._get(
+        resp = self._get(
             f'/iserver/contract/{resolved}/info-and-rules', params=params
         )
+        if not as_container:
+            return resp
+        from bt_api_ib_web.containers.ib.ib_symbol import IbSymbolData
+
+        return IbSymbolData(
+            resp, symbol_name=conid, asset_type=getattr(self, 'asset_type', 'STK')
+        ).init_data()
 
     def get_contract_algos(
         self,
