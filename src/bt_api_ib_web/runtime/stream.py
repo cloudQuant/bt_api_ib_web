@@ -13,10 +13,10 @@ from bt_api_base.feeds.http_client import HttpClient
 from bt_api_base.feeds.transport_safety import sanitize_text
 from bt_api_base.logging_factory import get_logger
 
+from bt_api_ib_web.exchange_data import validate_url_segment
 from bt_api_ib_web.runtime.feed import (
     _coerce_positive_conid,
     _validate_bearer_token,
-    _validate_url_segment,
 )
 
 
@@ -312,7 +312,7 @@ class IbWebAccountStream(_IbWebWsStreamBase):
         super().__init__(data_queue, **kwargs)
         raw_acct = kwargs.get('account_id')
         self.account_id = (
-            _validate_url_segment('account_id', raw_acct)
+            validate_url_segment('account_id', raw_acct)
             if raw_acct not in (None, '')
             else None
         )
@@ -337,7 +337,7 @@ class IbWebAccountStream(_IbWebWsStreamBase):
             self._send_ws('sor')
         elif topic_type == 'pnl':
             if self.account_id:
-                safe_acct = _validate_url_segment('account_id', self.account_id)
+                safe_acct = validate_url_segment('account_id', self.account_id)
                 self._send_ws(f'spl+{safe_acct}')
             else:
                 self._send_ws('spl')

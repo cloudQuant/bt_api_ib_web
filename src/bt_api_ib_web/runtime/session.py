@@ -7,11 +7,13 @@ import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import requests
 import urllib3
 from dotenv import dotenv_values
+
+from bt_api_base.auth_config import IbWebAuthConfig, _validate_url
+from bt_api_base.functions.utils import from_dict_get_bool, from_dict_get_int
 
 from bt_api_ib_web.runtime.browser_cookies import get_ibkr_cookies, save_cookies_to_file
 
@@ -27,21 +29,17 @@ def _maybe_suppress_insecure_warning(verify_ssl: bool) -> Iterator[None]:
 
 
 def _normalize_http_base_url(base_url: str) -> str:
-    value = str(base_url or '').strip().rstrip('/')
-    if not value:
-        value = 'https://localhost:5000'
-    parsed = urlparse(value)
-    if parsed.scheme.lower() not in {'http', 'https'} or not parsed.netloc:
-        raise ValueError(f'Invalid IB Web base_url: {base_url!r}')
-    return value
+    value = str(base_url or '').strip().rstrip('/') or 'https://localhost:5000'
+    try:
+        return _validate_url(value, 'base_url')
+    except ValueError as exc:
+        raise ValueError(f'Invalid IB Web base_url: {base_url!r}') from exc
 
 
 def project_root() -> Path:
     """Return repository root in editable checkouts or current working directory."""
     candidate = Path(__file__).resolve().parents[3]
-    if (candidate / 'pyproject.toml').is_file():
-        return candidate
-    return Path.cwd()
+    return candidate if (candidate / 'pyproject.toml').is_file() else Path.cwd()
 
 
 def resolve_local_path(
@@ -83,6 +81,33 @@ def default_cookie_output(base_dir: str | Path | None = None) -> Path:
     return resolve_local_path(Path('configs') / 'ibkr_cookies.json', base_dir=base_dir)
 
 
+def build_ib_web_auth_config(
+    settings: dict[str, Any],
+    *,
+    asset_type: str = 'STK',
+    access_token: str | None = None,
+    proxies: dict[str, str] | None = None,
+    cookies: dict[str, str] | None = None,
+) -> IbWebAuthConfig:
+    """Build a validated bt_api_base IbWebAuthConfig from normalized settings."""
+    return IbWebAuthConfig(
+        exchange='IB_WEB',
+        asset_type=str(asset_type or 'STK'),
+        base_url=_normalize_http_base_url(
+            str(settings.get('base_url') or 'https://localhost:5000')
+        ),
+        account_id=str(settings.get('account_id') or '').strip() or None,
+        access_token=access_token,
+        verify_ssl=bool(settings.get('verify_ssl', True)),
+        proxies=proxies,
+        timeout=int(settings.get('timeout', 10)),
+        cookies=cookies,
+        cookie_source=settings.get('cookie_source') or None,
+        cookie_browser=str(settings.get('cookie_browser') or 'chrome'),
+        cookie_path=str(settings.get('cookie_path') or '/sso'),
+    )
+
+
 def load_ib_web_settings(
     overrides: dict[str, Any] | None = None,
     base_dir: str | Path | None = None,
@@ -98,37 +123,23 @@ def load_ib_web_settings(
     data = dict(overrides or {})
 
     def pick(name: str, default: Any = '') -> Any:
-        value = data.get(name)
-        if value not in (None, ''):
-            return value
-        env_value = os.environ.get(name)
-        if env_value not in (None, ''):
-            return env_value
-        file_value = env_values.get(name)
-        if file_value not in (None, ''):
-            return file_value
+        for mapping in (data, os.environ, env_values):
+            val = mapping.get(name)
+            if val not in (None, ''):
+                return val
         return default
 
     def pick_bool(name: str, default: bool = False) -> bool:
-        value = pick(name, default)
-        if isinstance(value, bool):
-            return value
-        lowered = str(value).strip().lower()
-        if lowered in {'1', 'true', 'yes', 'on'}:
-            return True
-        if lowered in {'0', 'false', 'no', 'off'}:
-            return False
-        return default
+        raw = pick(name, default)
+        try:
+            parsed = from_dict_get_bool({'v': raw}, 'v', default)
+            return default if parsed is None else parsed
+        except TypeError:
+            return default
 
     def pick_positive_int(name: str, default: int) -> int:
-        raw = pick(name, default)
-        if isinstance(raw, bool):
-            return default
-        try:
-            parsed = int(raw)
-        except (TypeError, ValueError):
-            return default
-        return parsed if parsed > 0 else default
+        parsed = from_dict_get_int({'v': pick(name, default)}, 'v', default)
+        return parsed if parsed is not None and parsed > 0 else default
 
     resolved_base_dir = Path(base_dir).expanduser() if base_dir else project_root()
     cookie_output_value = str(
@@ -142,11 +153,10 @@ def load_ib_web_settings(
         if cookie_output_value
         else default_cookie_output(base_dir=resolved_base_dir)
     )
-    base_url = _normalize_http_base_url(
-        str(pick('base_url', pick('IB_WEB_BASE_URL', 'https://localhost:5000')))
-    )
-    return {
-        'base_url': base_url,
+    raw_settings = {
+        'base_url': _normalize_http_base_url(
+            str(pick('base_url', pick('IB_WEB_BASE_URL', 'https://localhost:5000')))
+        ),
         'account_id': str(pick('account_id', pick('IB_WEB_ACCOUNT_ID', ''))).strip(),
         'verify_ssl': pick_bool('verify_ssl', pick_bool('IB_WEB_VERIFY_SSL', True)),
         'timeout': pick_positive_int('timeout', pick_positive_int('IB_WEB_TIMEOUT', 10)),
@@ -161,6 +171,16 @@ def load_ib_web_settings(
             pick('cookie_path', pick('IB_WEB_COOKIE_PATH', '/sso'))
         ).strip()
         or '/sso',
+    }
+    auth_cfg = build_ib_web_auth_config(raw_settings)
+    return {
+        'base_url': auth_cfg.base_url,
+        'account_id': auth_cfg.account_id or '',
+        'verify_ssl': auth_cfg.verify_ssl,
+        'timeout': auth_cfg.timeout,
+        'cookie_source': auth_cfg.cookie_source or '',
+        'cookie_browser': auth_cfg.cookie_browser,
+        'cookie_path': auth_cfg.cookie_path,
         'username': str(pick('username', pick('IB_WEB_USERNAME', ''))).strip(),
         'password': str(pick('password', pick('IB_WEB_PASSWORD', ''))).strip(),
         'login_mode': str(pick('login_mode', pick('IB_WEB_LOGIN_MODE', 'paper')))
@@ -189,9 +209,7 @@ def load_ib_web_settings(
 def api_base_url(base_url: str) -> str:
     """Ensure base_url ends with /v1/api without duplicate slashes."""
     value = _normalize_http_base_url(base_url)
-    if value.endswith('/v1/api'):
-        return value
-    return value + '/v1/api'
+    return value if value.endswith('/v1/api') else f'{value}/v1/api'
 
 
 def auth_status(
@@ -216,9 +234,10 @@ def auth_response_is_authenticated(response: requests.Response) -> bool:
         payload = response.json()
     except ValueError:
         return False
-    if not isinstance(payload, dict):
-        return False
-    return bool(payload.get('authenticated', False) or payload.get('connected', False))
+    return bool(
+        isinstance(payload, dict)
+        and (payload.get('authenticated', False) or payload.get('connected', False))
+    )
 
 
 def fetch_accounts(
@@ -240,30 +259,31 @@ def fetch_accounts(
             payload = response.json()
         except ValueError:
             return []
-        if not isinstance(payload, list):
-            return []
-        return [item for item in payload if isinstance(item, dict)]
+        return (
+            [item for item in payload if isinstance(item, dict)]
+            if isinstance(payload, list)
+            else []
+        )
     finally:
         response.close()
 
 
 def pick_account_id(accounts: list[dict[str, Any]], login_mode: str) -> str:
     """Select paper (DU*) or first available account identifier."""
+    keys = ('accountId', 'id', 'accountIdKey')
     if login_mode == 'paper':
         for account in accounts:
-            if not isinstance(account, dict):
-                continue
-            for key in ('accountId', 'id', 'accountIdKey'):
-                value = str(account.get(key) or '').strip()
-                if value.upper().startswith('DU'):
-                    return value
+            if isinstance(account, dict):
+                for key in keys:
+                    value = str(account.get(key) or '').strip()
+                    if value.upper().startswith('DU'):
+                        return value
     for account in accounts:
-        if not isinstance(account, dict):
-            continue
-        for key in ('accountId', 'id', 'accountIdKey'):
-            value = str(account.get(key) or '').strip()
-            if value:
-                return value
+        if isinstance(account, dict):
+            for key in keys:
+                value = str(account.get(key) or '').strip()
+                if value:
+                    return value
     return ''
 
 

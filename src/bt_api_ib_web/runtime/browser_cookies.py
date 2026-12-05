@@ -8,28 +8,23 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
+from bt_api_base.feeds.http_client import HttpClient
 from bt_api_base.feeds.transport_safety import sanitize_text
 from bt_api_base.logging_factory import get_logger
 
 _HTTPONLY_PREFIX = '#HttpOnly_'
 
 
-def _is_valid_cookie_name(name: str) -> bool:
-    return bool(name) and not any(
-        ord(ch) <= 0x20 or ord(ch) == 0x7F or ch in {';', '='} for ch in name
-    )
-
-
-def _is_valid_cookie_value(value: str) -> bool:
-    return not any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch == ';' for ch in value)
-
-
-def _normalize_cookie_entry(raw_key: object, raw_value: object) -> tuple[str, str] | None:
+def _normalize_cookie_entry(
+    raw_key: object, raw_value: object
+) -> tuple[str, str] | None:
     if raw_key is None:
         return None
     key = str(raw_key).strip()
     value = '' if raw_value is None else str(raw_value).strip()
-    if not _is_valid_cookie_name(key) or not _is_valid_cookie_value(value):
+    try:
+        HttpClient._build_cookie_header({key: value})
+    except ValueError:
         return None
     return key, value
 
@@ -173,36 +168,28 @@ def get_ibkr_cookies(
         parsed = urlparse(str(base_url or ''))
         domain = parsed.netloc or str(base_url or '')
         return get_cookies_from_browser(
-            domain=domain,
-            browser=browser,
-            path=cookie_path,
+            domain=domain, browser=browser, path=cookie_path
         )
     if cookie_source == 'env':
         return extract_cookie_string(os.environ.get('IB_WEB_COOKIES', ''))
     if cookie_source.startswith('file:'):
         file_path = cookie_source[5:]
-        if file_path.endswith('.txt'):
-            return get_cookies_from_netscape(file_path)
-        return get_cookies_from_file(file_path)
+        return (
+            get_cookies_from_netscape(file_path)
+            if file_path.endswith('.txt')
+            else get_cookies_from_file(file_path)
+        )
     return extract_cookie_string(cookie_source)
 
 
 def save_cookies_to_file(cookies: dict[str, str], file_path: str) -> None:
     """Persist validated cookies atomically with owner-only (0o600) permissions."""
-    validated: dict[str, str] = {}
-    for key, value in cookies.items():
-        if not isinstance(key, str) or not _is_valid_cookie_name(key):
-            raise ValueError('Invalid cookie name')
-        if not isinstance(value, str) or not _is_valid_cookie_value(value):
-            raise ValueError('Invalid cookie value')
-        validated[key] = value
-
+    HttpClient._build_cookie_header(cookies)
+    validated = dict(cookies)
     path = Path(file_path).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
-        prefix='.ibkr_cookies_',
-        suffix='.tmp',
-        dir=str(path.parent),
+        prefix='.ibkr_cookies_', suffix='.tmp', dir=str(path.parent)
     )
     tmp_path = Path(tmp_name)
     try:

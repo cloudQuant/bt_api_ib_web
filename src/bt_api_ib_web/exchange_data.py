@@ -8,11 +8,13 @@ from typing import Any
 
 from bt_api_base.config_loader import ExchangeConfig, load_exchange_config
 from bt_api_base.containers.exchanges.exchange_data import ExchangeData
-
-try:
-    import yaml
-except ImportError:
-    yaml = None
+from bt_api_base.functions.utils import read_yaml_file
+from bt_api_base.rate_limiter import (
+    RateLimiter,
+    RateLimitRule,
+    RateLimitScope,
+    RateLimitType,
+)
 
 __all__ = [
     'IbWebExchangeData',
@@ -23,6 +25,8 @@ __all__ = [
     '_get_ib_config',
     '_get_ib_raw_config',
     '_get_ib_yaml_path',
+    'create_ib_rate_limiter',
+    'validate_url_segment',
 ]
 
 
@@ -32,10 +36,7 @@ def _get_ib_yaml_path() -> str:
 
 @lru_cache(maxsize=1)
 def _get_ib_raw_config() -> dict[str, Any]:
-    if yaml is None:
-        raise ImportError('PyYAML is required to load ib.yaml')
-    with Path(_get_ib_yaml_path()).open(encoding='utf-8') as handle:
-        data = yaml.safe_load(handle)
+    data = read_yaml_file('ib.yaml', data_root=Path(__file__).resolve().parent)
     return data if isinstance(data, dict) else {}
 
 
@@ -44,9 +45,12 @@ def _get_ib_config() -> ExchangeConfig:
     return load_exchange_config(_get_ib_yaml_path())
 
 
-def _validate_path_param(name: str, value: Any) -> str:
+def validate_url_segment(
+    name: str, value: Any, *, error_prefix: str = 'Invalid'
+) -> str:
+    """Validate a single URL path segment against empty/control/traversal chars."""
     if value is None or isinstance(value, bool):
-        raise ValueError(f'Invalid REST path parameter {name}')
+        raise ValueError(f'{error_prefix} {name}')
     text = str(value).strip()
     if (
         not text
@@ -56,27 +60,53 @@ def _validate_path_param(name: str, value: Any) -> str:
             for ch in text
         )
     ):
-        raise ValueError(f'Invalid REST path parameter {name}')
+        raise ValueError(f'{error_prefix} {name}')
     return text
+
+
+def _validate_path_param(name: str, value: Any) -> str:
+    return validate_url_segment(
+        name, value, error_prefix='Invalid REST path parameter'
+    )
+
+
+def create_ib_rate_limiter() -> RateLimiter:
+    """Construct a bt_api_base RateLimiter from ib.yaml rate_limits configuration."""
+    return RateLimiter(
+        [
+            RateLimitRule(
+                name=str(rule.name),
+                type=RateLimitType(str(getattr(rule.type, 'value', rule.type))),
+                interval=int(rule.interval),
+                limit=int(rule.limit),
+                scope=RateLimitScope(str(getattr(rule.scope, 'value', rule.scope))),
+                endpoint=rule.endpoint,
+                weight=int(rule.weight),
+            )
+            for rule in _get_ib_config().rate_limits
+        ]
+    )
 
 
 class IbWebExchangeData(ExchangeData):
     """Exchange configuration projection for IB Web asset types."""
 
+    DEFAULT_ASSET_TYPE = 'stk'
     PROD_REST_URL = 'https://api.interactivebrokers.com'
     TEST_REST_URL = 'https://api.test.interactivebrokers.com'
     GATEWAY_REST_URL = 'https://localhost:5000'
 
-    def __init__(self, asset_type: str = 'stk') -> None:
+    def __init__(self, asset_type: str | None = None) -> None:
         """Initialize configuration for the given IB asset type."""
         super().__init__()
         config = _get_ib_config()
         raw = _get_ib_raw_config()
-        asset_key = str(asset_type or 'stk').strip().lower()
+        chosen = self.DEFAULT_ASSET_TYPE if asset_type is None else asset_type
+        asset_key = str(chosen or 'stk').strip().lower()
         if asset_key not in config.asset_types:
             supported = ', '.join(sorted(config.asset_types))
             raise ValueError(
-                f'Unsupported IB Web asset_type {asset_type!r}; expected one of: {supported}'
+                f'Unsupported IB Web asset_type {chosen!r}; expected one of: {supported}'
             )
         asset_config = config.asset_types[asset_key]
         base_urls = config.base_urls
@@ -104,50 +134,39 @@ class IbWebExchangeData(ExchangeData):
         }
         self.status_dict = dict(config.status_dict or {})
         self.sec_type_map = {
-            str(key): str(value)
-            for key, value in (raw.get('sec_type_map') or {}).items()
+            str(k): str(v) for k, v in (raw.get('sec_type_map') or {}).items()
         }
         self.market_data_fields = {
-            str(key): str(value)
-            for key, value in (raw.get('market_data_fields') or {}).items()
+            str(k): str(v) for k, v in (raw.get('market_data_fields') or {}).items()
         }
         self.default_snapshot_fields = [
-            str(value) for value in (raw.get('default_snapshot_fields') or [])
+            str(v) for v in (raw.get('default_snapshot_fields') or [])
         ]
         self.order_type_map = {
-            str(key): str(value)
-            for key, value in (raw.get('order_type_map') or {}).items()
+            str(k): str(v) for k, v in (raw.get('order_type_map') or {}).items()
         }
-        self.tif_map = {
-            str(key): str(value) for key, value in (raw.get('tif_map') or {}).items()
-        }
+        self.tif_map = {str(k): str(v) for k, v in (raw.get('tif_map') or {}).items()}
         self.rate_limits_config = {
             str(rule.name): rule.limit / rule.interval for rule in config.rate_limits
         }
 
     def get_period(self, period: str) -> str:
-        """Return IB bar period string for a normalized kline period."""
         return self.kline_periods.get(period, period)
 
     def get_symbol(self, symbol: str) -> str:
-        """Normalize symbol string."""
         return str(symbol)
 
     def get_snapshot_fields_str(self, fields: list[str] | None = None) -> str:
-        """Join snapshot field IDs into a comma-delimited query parameter."""
         source = self.default_snapshot_fields if fields is None else fields
-        values = [str(item).strip() for item in source if str(item).strip()]
-        return ','.join(values)
+        return ','.join(str(item).strip() for item in source if str(item).strip())
 
     def get_rest_path(self, key: str) -> str:
-        """Return raw 'METHOD /path' template for key."""
         path = self.rest_paths.get(key)
         if not path:
             self.raise_path_error(self.exchange_name or 'IB_WEB', key)
         return str(path)
 
     def get_rest_url(self, key: str, **params: Any) -> tuple[str, str]:
-        """Resolve HTTP method and validated full REST URL for key."""
         template = self.get_rest_path(key)
         method, raw_path = template.split(' ', 1)
         safe_params: dict[str, str] = {}
@@ -163,37 +182,28 @@ class IbWebExchangeData(ExchangeData):
         return method, f'{base}{raw_path.format(**safe_params)}'
 
     def get_wss_path(self) -> str:
-        """Return configured WebSocket endpoint URL."""
         return self.wss_url
 
 
 class IbWebExchangeDataStock(IbWebExchangeData):
     """Stock exchange data configuration for IB Web."""
 
-    def __init__(self) -> None:
-        """Initialize stock configuration."""
-        super().__init__('stk')
+    DEFAULT_ASSET_TYPE = 'stk'
 
 
 class IbWebExchangeDataFuture(IbWebExchangeData):
     """Futures exchange data configuration for IB Web."""
 
-    def __init__(self) -> None:
-        """Initialize futures configuration."""
-        super().__init__('fut')
+    DEFAULT_ASSET_TYPE = 'fut'
 
 
 class IbWebExchangeDataOption(IbWebExchangeData):
     """Options exchange data configuration for IB Web."""
 
-    def __init__(self) -> None:
-        """Initialize options configuration."""
-        super().__init__('opt')
+    DEFAULT_ASSET_TYPE = 'opt'
 
 
 class IbWebExchangeDataForex(IbWebExchangeData):
     """Forex exchange data configuration for IB Web."""
 
-    def __init__(self) -> None:
-        """Initialize forex configuration."""
-        super().__init__('cash')
+    DEFAULT_ASSET_TYPE = 'cash'
