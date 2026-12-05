@@ -1,8 +1,9 @@
-"""Module-level docstring."""
+"""Exchange configuration and path resolution for Interactive Brokers Web API."""
 from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from string import Formatter
 from typing import Any
 
 from bt_api_base.config_loader import ExchangeConfig, load_exchange_config
@@ -43,18 +44,40 @@ def _get_ib_config() -> ExchangeConfig:
     return load_exchange_config(_get_ib_yaml_path())
 
 
+def _validate_path_param(name: str, value: Any) -> str:
+    if value is None or isinstance(value, bool):
+        raise ValueError(f'Invalid REST path parameter {name}')
+    text = str(value).strip()
+    if (
+        not text
+        or '..' in text
+        or any(
+            ord(ch) <= 0x20 or ord(ch) == 0x7F or ch in {'/', '\\', '?', '#'}
+            for ch in text
+        )
+    ):
+        raise ValueError(f'Invalid REST path parameter {name}')
+    return text
+
+
 class IbWebExchangeData(ExchangeData):
-    """Class IbWebExchangeData"""
+    """Exchange configuration projection for IB Web asset types."""
+
     PROD_REST_URL = 'https://api.interactivebrokers.com'
     TEST_REST_URL = 'https://api.test.interactivebrokers.com'
     GATEWAY_REST_URL = 'https://localhost:5000'
 
     def __init__(self, asset_type: str = 'stk') -> None:
-        """__init__ method"""
+        """Initialize configuration for the given IB asset type."""
         super().__init__()
         config = _get_ib_config()
         raw = _get_ib_raw_config()
         asset_key = str(asset_type or 'stk').strip().lower()
+        if asset_key not in config.asset_types:
+            supported = ', '.join(sorted(config.asset_types))
+            raise ValueError(
+                f'Unsupported IB Web asset_type {asset_type!r}; expected one of: {supported}'
+            )
         asset_config = config.asset_types[asset_key]
         base_urls = config.base_urls
 
@@ -103,59 +126,74 @@ class IbWebExchangeData(ExchangeData):
         }
 
     def get_period(self, period: str) -> str:
-        """get_period method"""
+        """Return IB bar period string for a normalized kline period."""
         return self.kline_periods.get(period, period)
 
     def get_symbol(self, symbol: str) -> str:
-        """get_symbol method"""
+        """Normalize symbol string."""
         return str(symbol)
 
     def get_snapshot_fields_str(self, fields: list[str] | None = None) -> str:
-        """get_snapshot_fields_str method"""
-        values = [str(item) for item in (fields or self.default_snapshot_fields)]
+        """Join snapshot field IDs into a comma-delimited query parameter."""
+        source = self.default_snapshot_fields if fields is None else fields
+        values = [str(item).strip() for item in source if str(item).strip()]
         return ','.join(values)
 
     def get_rest_path(self, key: str) -> str:
-        """get_rest_path method"""
+        """Return raw 'METHOD /path' template for key."""
         path = self.rest_paths.get(key)
         if not path:
             self.raise_path_error(self.exchange_name or 'IB_WEB', key)
         return str(path)
 
     def get_rest_url(self, key: str, **params: Any) -> tuple[str, str]:
-        """get_rest_url method"""
+        """Resolve HTTP method and validated full REST URL for key."""
         template = self.get_rest_path(key)
         method, raw_path = template.split(' ', 1)
-        return method, f'{self.rest_url}{raw_path.format(**params)}'
+        safe_params: dict[str, str] = {}
+        for _, field_name, _, _ in Formatter().parse(raw_path):
+            if field_name is None:
+                continue
+            if field_name not in params:
+                raise ValueError(f'Missing REST path parameter {field_name}')
+            safe_params[field_name] = _validate_path_param(
+                field_name, params[field_name]
+            )
+        base = str(self.rest_url or '').rstrip('/')
+        return method, f'{base}{raw_path.format(**safe_params)}'
 
     def get_wss_path(self) -> str:
-        """get_wss_path method"""
+        """Return configured WebSocket endpoint URL."""
         return self.wss_url
 
 
 class IbWebExchangeDataStock(IbWebExchangeData):
-    """Class IbWebExchangeDataStock"""
+    """Stock exchange data configuration for IB Web."""
+
     def __init__(self) -> None:
-        """__init__ method"""
+        """Initialize stock configuration."""
         super().__init__('stk')
 
 
 class IbWebExchangeDataFuture(IbWebExchangeData):
-    """Class IbWebExchangeDataFuture"""
+    """Futures exchange data configuration for IB Web."""
+
     def __init__(self) -> None:
-        """__init__ method"""
+        """Initialize futures configuration."""
         super().__init__('fut')
 
 
 class IbWebExchangeDataOption(IbWebExchangeData):
-    """Class IbWebExchangeDataOption"""
+    """Options exchange data configuration for IB Web."""
+
     def __init__(self) -> None:
-        """__init__ method"""
+        """Initialize options configuration."""
         super().__init__('opt')
 
 
 class IbWebExchangeDataForex(IbWebExchangeData):
-    """Class IbWebExchangeDataForex"""
+    """Forex exchange data configuration for IB Web."""
+
     def __init__(self) -> None:
-        """__init__ method"""
+        """Initialize forex configuration."""
         super().__init__('cash')

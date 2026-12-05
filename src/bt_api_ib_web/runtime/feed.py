@@ -1,4 +1,4 @@
-"""Module documentation"""
+"""Direct Client Portal REST request feeds for Interactive Brokers Web API."""
 from __future__ import annotations
 
 import threading
@@ -8,83 +8,135 @@ from urllib.parse import urlparse
 
 from bt_api_base.exceptions import RequestFailedError
 from bt_api_base.feeds.capability import Capability
+from bt_api_base.feeds.connection_mixin import FeedConnectionState
 from bt_api_base.feeds.feed import Feed
 from bt_api_base.feeds.http_client import HttpClient
+from bt_api_base.feeds.transport_safety import sanitize_text
 from bt_api_base.logging_factory import get_logger
 
 from bt_api_ib_web.exchange_data import IbWebExchangeDataFuture, IbWebExchangeDataStock
 from bt_api_ib_web.runtime.browser_cookies import get_ibkr_cookies
 from bt_api_ib_web.runtime.session import (
+    _normalize_http_base_url,
     ensure_authenticated_session,
     load_ib_web_settings,
 )
 
+_SETTINGS_OVERRIDE_KEYS = (
+    'base_url',
+    'account_id',
+    'verify_ssl',
+    'timeout',
+    'cookie_source',
+    'cookie_browser',
+    'cookie_path',
+    'username',
+    'password',
+    'login_mode',
+    'login_browser',
+    'login_headless',
+    'login_timeout',
+    'cookie_output',
+)
+
+
+def _validate_url_segment(name: str, value: Any) -> str:
+    if value is None or isinstance(value, bool):
+        raise ValueError(f'Invalid {name}')
+    text = str(value).strip()
+    if (
+        not text
+        or '..' in text
+        or any(
+            ord(ch) <= 0x20 or ord(ch) == 0x7F or ch in {'/', '\\', '?', '#'}
+            for ch in text
+        )
+    ):
+        raise ValueError(f'Invalid {name}')
+    return text
+
+
+def _validate_bearer_token(token: Any) -> str:
+    if not isinstance(token, str):
+        raise ValueError('Invalid access_token')
+    stripped = token.strip()
+    if not stripped or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in stripped):
+        raise ValueError('Invalid access_token')
+    return stripped
+
 
 class IbWebRequestData(Feed):
-    """Class IbWebRequestData"""
+    """Direct IB Client Portal request feed."""
+
     def __init__(self, data_queue: Any = None, **kwargs: Any) -> None:
-        """__init__ method"""
+        """Initialize direct IB Web feed and clean up base resources on failure."""
         super().__init__(data_queue)
-        self.data_queue = data_queue
-        auth_settings = load_ib_web_settings(
-            overrides={
-                'base_url': kwargs.get('base_url', 'https://localhost:5000'),
-                'account_id': kwargs.get('account_id'),
-                'verify_ssl': kwargs.get('verify_ssl', False),
-                'timeout': kwargs.get('timeout', 10),
-                'cookie_source': kwargs.get('cookie_source'),
-                'cookie_browser': kwargs.get('cookie_browser', 'chrome'),
-                'cookie_path': kwargs.get('cookie_path', '/sso'),
-                'username': kwargs.get('username'),
-                'password': kwargs.get('password'),
-                'login_mode': kwargs.get('login_mode'),
-                'login_browser': kwargs.get('login_browser'),
-                'login_headless': kwargs.get('login_headless'),
-                'login_timeout': kwargs.get('login_timeout'),
-                'cookie_output': kwargs.get('cookie_output'),
-            },
-            base_dir=kwargs.get('cookie_base_dir') or None,
-        )
-        self.exchange_name = 'IB_WEB'
-        self.base_url = str(auth_settings.get('base_url') or 'https://localhost:5000')
-        self.account_id = kwargs.get('account_id') or auth_settings.get('account_id')
-        self.access_token = kwargs.get('access_token')
-        self.verify_ssl = auth_settings.get('verify_ssl', False)
-        self.proxies = kwargs.get('proxies')
-        self.timeout = auth_settings.get('timeout', 10)
-        self.asset_type = kwargs.get('asset_type', 'STK')
-        self._params = IbWebExchangeDataStock()
-        self._params.rest_url = self.base_url
-        self.request_logger = get_logger('ib_web_feed')
-        self._http = HttpClient(
-            venue='IB_WEB',
-            timeout=self.timeout,
-            verify=self.verify_ssl,
-            proxies=self.proxies,
-        )
-        self._authenticated = False
-        self._session_lock = threading.Lock()
-        self._last_session_check = 0.0
-        self._session_check_interval = 60.0
-        self._subscribed_conids: set[int] = set()
-        self._symbol_info_cache: dict[str, dict[str, Any]] = {}
-        self._cookie_load_error: Exception | None = None
-        self._last_connect_error: Exception | None = None
-        self._cookies = kwargs.get('cookies')
-        self._cookie_source = auth_settings.get('cookie_source')
-        self._cookie_browser = auth_settings.get('cookie_browser', 'chrome')
-        self._cookie_path = auth_settings.get('cookie_path', '/sso')
-        self._cookie_output = auth_settings.get('cookie_output')
-        self._cookie_base_dir = auth_settings.get('cookie_base_dir')
-        self._username = auth_settings.get('username', '')
-        self._password = auth_settings.get('password', '')
-        self._login_mode = auth_settings.get('login_mode', 'paper')
-        self._login_browser = auth_settings.get('login_browser', 'chrome')
-        self._login_headless = auth_settings.get('login_headless', False)
-        self._login_timeout = auth_settings.get('login_timeout', 180)
-        self._allow_browser_login = bool(kwargs.get('allow_browser_login', False))
-        self._loaded_cookies: dict[str, str] = {}
-        self._load_cookies()
+        self._http: HttpClient | None = None
+        try:
+            self.data_queue = data_queue
+            explicit_overrides = {
+                key: kwargs[key]
+                for key in _SETTINGS_OVERRIDE_KEYS
+                if key in kwargs and kwargs[key] is not None
+            }
+            auth_settings = load_ib_web_settings(
+                overrides=explicit_overrides,
+                base_dir=kwargs.get('cookie_base_dir') or None,
+                env_file=kwargs.get('env_file') or None,
+            )
+            self.exchange_name = 'IB_WEB'
+            self.base_url = _normalize_http_base_url(
+                str(auth_settings.get('base_url') or 'https://localhost:5000')
+            )
+            raw_account_id = kwargs.get('account_id') or auth_settings.get('account_id')
+            self.account_id = str(raw_account_id).strip() if raw_account_id else None
+            raw_token = kwargs.get('access_token')
+            self.access_token = (
+                _validate_bearer_token(raw_token)
+                if raw_token not in (None, '')
+                else None
+            )
+            self.verify_ssl = bool(auth_settings.get('verify_ssl', True))
+            self.proxies = kwargs.get('proxies')
+            self.timeout = auth_settings.get('timeout', 10)
+            self.asset_type = kwargs.get('asset_type', 'STK')
+            self._params = IbWebExchangeDataStock()
+            self._params.rest_url = self.base_url
+            self.request_logger = get_logger('ib_web_feed')
+            self._http = HttpClient(
+                venue='IB_WEB',
+                timeout=self.timeout,
+                verify=self.verify_ssl,
+                proxies=self.proxies,
+            )
+            self._authenticated = False
+            self._session_lock = threading.Lock()
+            self._last_session_check = 0.0
+            self._session_check_interval = 60.0
+            self._subscribed_conids: set[int] = set()
+            self._symbol_info_cache: dict[str, dict[str, Any]] = {}
+            self._cookie_load_error: Exception | None = None
+            self._last_connect_error: Exception | None = None
+            self._cookies = kwargs.get('cookies')
+            self._cookie_source = auth_settings.get('cookie_source')
+            self._cookie_browser = auth_settings.get('cookie_browser', 'chrome')
+            self._cookie_path = auth_settings.get('cookie_path', '/sso')
+            self._cookie_output = auth_settings.get('cookie_output')
+            self._cookie_base_dir = auth_settings.get('cookie_base_dir')
+            self._username = auth_settings.get('username', '')
+            self._password = auth_settings.get('password', '')
+            self._login_mode = auth_settings.get('login_mode', 'paper')
+            self._login_browser = auth_settings.get('login_browser', 'chrome')
+            self._login_headless = auth_settings.get('login_headless', False)
+            self._login_timeout = auth_settings.get('login_timeout', 180)
+            self._allow_browser_login = bool(kwargs.get('allow_browser_login', False))
+            self._loaded_cookies: dict[str, str] = {}
+            self._load_cookies()
+        except BaseException:
+            if self._http is not None:
+                self._http.close()
+            super().disconnect()
+            raise
 
     @classmethod
     def _capabilities(cls) -> set[Capability]:
@@ -104,25 +156,42 @@ class IbWebRequestData(Feed):
             Capability.BATCH_ORDER,
         }
 
+    def _sensitive_values(self) -> tuple[Any, ...]:
+        cookie_vals = (
+            tuple(self._loaded_cookies.values())
+            if getattr(self, '_loaded_cookies', None)
+            else ()
+        )
+        return (
+            getattr(self, 'access_token', None),
+            getattr(self, '_password', None),
+            *cookie_vals,
+        )
+
+    def _sanitize_exc(self, exc: Any) -> str:
+        return sanitize_text(exc, sensitive_values=self._sensitive_values())
+
     def _build_headers(self) -> dict[str, str]:
         headers = {'Content-Type': 'application/json'}
-        if self.access_token:
-            headers['Authorization'] = f'Bearer {self.access_token}'
+        if getattr(self, 'access_token', None):
+            token = _validate_bearer_token(self.access_token)
+            headers['Authorization'] = f'Bearer {token}'
         return headers
 
     def _is_local_base_url(self) -> bool:
         host = (urlparse(self.base_url).hostname or '').lower()
-        return host in {'localhost', '127.0.0.1'}
+        return host in {'localhost', '127.0.0.1', '::1'}
 
     def _alternate_local_base_url(self) -> str:
         parsed = urlparse(self.base_url)
         target_scheme = (
             'http' if (parsed.scheme or 'https').lower() == 'https' else 'https'
         )
-        return parsed._replace(scheme=target_scheme).geturl()
+        return parsed._replace(scheme=target_scheme).geturl().rstrip('/')
 
     def _rebuild_http_client(self) -> None:
-        self._http.close()
+        if self._http is not None:
+            self._http.close()
         self._http = HttpClient(
             venue='IB_WEB',
             timeout=self.timeout,
@@ -143,7 +212,7 @@ class IbWebRequestData(Feed):
             'IB Web request protocol fallback applied: %s -> %s after %s',
             self.base_url,
             alternate,
-            exc,
+            self._sanitize_exc(exc),
         )
         self.base_url = alternate
         self._params.rest_url = alternate
@@ -160,14 +229,16 @@ class IbWebRequestData(Feed):
     ) -> Any:
         headers = self._build_headers()
         request_cookies = dict(kwargs.pop('cookies', {}) or {})
-        if self._loaded_cookies:
+        if getattr(self, '_loaded_cookies', None):
             request_cookies = {**self._loaded_cookies, **request_cookies}
+        base = str(self.base_url or '').rstrip('/')
         attempted_fallback = False
         while True:
+            assert self._http is not None
             try:
                 return self._http.request(
                     method=method,
-                    url=f'{self.base_url}{endpoint}',
+                    url=f'{base}{endpoint}',
                     headers=headers,
                     params=params,
                     json_data=json_data,
@@ -177,6 +248,7 @@ class IbWebRequestData(Feed):
             except RequestFailedError as exc:
                 if attempted_fallback or not self._maybe_switch_local_protocol(exc):
                     raise
+                base = str(self.base_url or '').rstrip('/')
                 attempted_fallback = True
 
     def _get(
@@ -199,7 +271,7 @@ class IbWebRequestData(Feed):
             self._loaded_cookies = {}
             return
         try:
-                self._loaded_cookies = get_ibkr_cookies(
+            self._loaded_cookies = get_ibkr_cookies(
                 base_url=self.base_url,
                 cookie_source=self._cookie_source,
                 browser=self._cookie_browser,
@@ -208,31 +280,34 @@ class IbWebRequestData(Feed):
         except Exception as exc:
             self._cookie_load_error = exc
             self._loaded_cookies = {}
-            self.request_logger.warning('IB Web cookie load failed: %s', exc)
+            self.request_logger.warning(
+                'IB Web cookie load failed: %s', self._sanitize_exc(exc)
+            )
 
     def has_cookies(self) -> bool:
-        """has_cookies method"""
+        """Return True when cookies have been loaded into this feed."""
         return bool(self._loaded_cookies)
 
     def get_last_connect_error(self) -> Exception | None:
-        """get_last_connect_error method"""
+        """Return the last connection or cookie-loading error."""
         return self._last_connect_error or self._cookie_load_error
 
     def _can_initialize_session(self) -> bool:
         return bool(self._allow_browser_login and self._username and self._password)
 
     def check_auth_status(self) -> Any:
-        """check_auth_status method"""
+        """Check Client Portal authentication status."""
         return self._post('/iserver/auth/status')
 
     def reauthenticate(self) -> Any:
-        """reauthenticate method"""
+        """Trigger Client Portal reauthentication."""
         return self._post('/iserver/reauthenticate')
 
     def _update_auth_state(self) -> bool:
         result = self.check_auth_status()
         self._authenticated = bool(
-            result.get('authenticated', False) or result.get('connected', False)
+            isinstance(result, dict)
+            and (result.get('authenticated', False) or result.get('connected', False))
         )
         return self._authenticated
 
@@ -267,7 +342,8 @@ class IbWebRequestData(Feed):
         return session
 
     def connect(self) -> None:
-        """connect method"""
+        """Establish and verify Client Portal session authentication."""
+        self._set_connection_state(FeedConnectionState.CONNECTING)
         self._last_connect_error = None
         self._load_cookies()
         last_error: Exception | None = None
@@ -282,9 +358,11 @@ class IbWebRequestData(Feed):
                     break
             try:
                 if self._update_auth_state():
+                    self._set_connection_state(FeedConnectionState.AUTHENTICATED)
                     return
                 self.reauthenticate()
                 if self._update_auth_state():
+                    self._set_connection_state(FeedConnectionState.AUTHENTICATED)
                     return
                 last_error = RuntimeError('IB Web authentication failed')
             except Exception as exc:
@@ -292,21 +370,25 @@ class IbWebRequestData(Feed):
             if attempt == 'existing' and not self._can_initialize_session():
                 break
         self._authenticated = False
+        self._set_connection_state(FeedConnectionState.ERROR)
         self._last_connect_error = last_error or RuntimeError(
             'IB Web authentication failed'
         )
         if self._last_connect_error:
             self.request_logger.warning(
-                'IB Web connect failed: %s', self._last_connect_error
+                'IB Web connect failed: %s',
+                self._sanitize_exc(self._last_connect_error),
             )
 
     def disconnect(self) -> None:
-        """disconnect method"""
+        """Close both direct and inherited HTTP/async transport resources."""
         self._authenticated = False
-        self._http.close()
+        if getattr(self, '_http', None) is not None:
+            self._http.close()
+        super().disconnect()
 
     def is_connected(self) -> bool:
-        """is_connected method"""
+        """Return True when authenticated with Client Portal."""
         return self._authenticated
 
     def _ensure_session(self) -> None:
@@ -321,23 +403,25 @@ class IbWebRequestData(Feed):
                 if not self._authenticated:
                     self.connect()
             except Exception as exc:
-                self.request_logger.warning('Session check failed: %s', exc)
+                self.request_logger.warning(
+                    'Session check failed: %s', self._sanitize_exc(exc)
+                )
             self._last_session_check = now
 
     def search_stocks(self, symbols: str, extra_data: Any = None, **kwargs: Any) -> Any:
-        """search_stocks method"""
+        """Search stock contracts via /trsrv/stocks."""
         return self._get('/trsrv/stocks', params={'symbols': symbols})
 
     def search_contract(
         self, symbol: str, sec_type: str = 'STK', extra_data: Any = None, **kwargs: Any
     ) -> Any:
-        """search_contract method"""
+        """Search security definitions via /iserver/secdef/search."""
         return self._get(
             '/iserver/secdef/search', params={'symbol': symbol, 'secType': sec_type}
         )
 
     def resolve_conid(self, symbol: str, sec_type: str = 'STK') -> Any:
-        """resolve_conid method"""
+        """Resolve IB contract ID for symbol and security type."""
         if sec_type == 'STK':
             response = self.search_stocks(symbol)
             if symbol in response:
@@ -452,7 +536,7 @@ class IbWebRequestData(Feed):
         return result
 
     def get_tick(self, symbol: Any, extra_data: Any = None, **kwargs: Any) -> Any:
-        """get_tick method"""
+        """Fetch market data snapshot for symbol."""
         conid = self._resolve_conid_param(symbol, extra_data)
         field_str = ','.join(
             str(item)
@@ -469,7 +553,7 @@ class IbWebRequestData(Feed):
     def get_depth(
         self, symbol: Any, count: int = 5, extra_data: Any = None, **kwargs: Any
     ) -> Any:
-        """get_depth method"""
+        """Fetch top-of-book bid/ask quote snapshot."""
         return self.get_tick(
             symbol, extra_data=extra_data, fields=['84', '85', '86', '88'], **kwargs
         )
@@ -482,7 +566,7 @@ class IbWebRequestData(Feed):
         extra_data: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """get_kline method"""
+        """Fetch historical OHLC bars."""
         conid = self._resolve_conid_param(symbol, extra_data)
         params = {
             'conid': str(conid),
@@ -498,16 +582,17 @@ class IbWebRequestData(Feed):
         if isinstance(response, list) and response:
             first = response[0]
             if isinstance(first, dict) and 'id' in first and 'message' in first:
+                reply_id = _validate_url_segment('reply_id', first['id'])
                 return self._post(
-                    f'/iserver/reply/{first["id"]}', json_data={'confirmed': True}
+                    f'/iserver/reply/{reply_id}', json_data={'confirmed': True}
                 )
         return response
 
     def _get_account_id(self, extra_data: Any = None) -> str:
         if isinstance(extra_data, dict) and extra_data.get('account_id'):
-            return str(extra_data['account_id'])
-        if self.account_id:
-            return str(self.account_id)
+            return _validate_url_segment('account_id', extra_data['account_id'])
+        if getattr(self, 'account_id', None):
+            return _validate_url_segment('account_id', self.account_id)
         raise ValueError('account_id is required.')
 
     def make_order(
@@ -522,7 +607,7 @@ class IbWebRequestData(Feed):
         extra_data: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """make_order method"""
+        """Submit an order to Client Portal."""
         conid = self._resolve_conid_param(symbol, extra_data)
         account_id = self._get_account_id(extra_data)
         side, ib_order_type = self._parse_order_type(order_type)
@@ -553,18 +638,18 @@ class IbWebRequestData(Feed):
     def cancel_order(
         self, symbol: Any, order_id: Any, extra_data: Any = None, **kwargs: Any
     ) -> Any:
-        """cancel_order method"""
-        return self._delete(
-            f'/iserver/account/{self._get_account_id(extra_data)}/order/{order_id}'
-        )
+        """Cancel an existing order by order_id."""
+        account_id = self._get_account_id(extra_data)
+        safe_order_id = _validate_url_segment('order_id', order_id)
+        return self._delete(f'/iserver/account/{account_id}/order/{safe_order_id}')
 
     def get_open_orders(
         self, symbol: Any = None, extra_data: Any = None, **kwargs: Any
     ) -> Any:
-        """get_open_orders method"""
+        """Fetch active orders for the configured account."""
         params: dict[str, Any] = {'force': 'true'}
-        if self.account_id:
-            params['accountId'] = self.account_id
+        if getattr(self, 'account_id', None):
+            params['accountId'] = _validate_url_segment('account_id', self.account_id)
         if isinstance(extra_data, dict) and 'filters' in extra_data:
             params['filters'] = extra_data['filters']
         return self._get('/iserver/account/orders', params=params)
@@ -572,7 +657,7 @@ class IbWebRequestData(Feed):
     def get_position(
         self, symbol: Any = None, extra_data: Any = None, **kwargs: Any
     ) -> Any:
-        """get_position method"""
+        """Fetch portfolio positions."""
         account_id = self._get_account_id(extra_data)
         if self.has_cookies():
             try:
@@ -581,7 +666,8 @@ class IbWebRequestData(Feed):
                 )
             except Exception as exc:
                 self.request_logger.debug(
-                    'Portfolio positions endpoint failed, falling back: %s', exc
+                    'Portfolio positions endpoint failed, falling back: %s',
+                    self._sanitize_exc(exc),
                 )
         raise NotImplementedError(
             'get_position requires browser session authentication. '
@@ -591,13 +677,13 @@ class IbWebRequestData(Feed):
     def get_account(
         self, symbol: str = 'ALL', extra_data: Any = None, **kwargs: Any
     ) -> Any:
-        """get_account method"""
+        """Fetch account summary."""
         return self._get(f'/iserver/account/{self._get_account_id(extra_data)}/summary')
 
     def get_balance(
         self, symbol: Any = None, extra_data: Any = None, **kwargs: Any
     ) -> Any:
-        """get_balance method"""
+        """Fetch balance summary."""
         return self._get(f'/iserver/account/{self._get_account_id(extra_data)}/summary')
 
     def get_deals(
@@ -609,7 +695,7 @@ class IbWebRequestData(Feed):
         extra_data: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """get_deals method"""
+        """Fetch recent trade executions."""
         return self._get('/iserver/account/trades')
 
     def _resolve_conid_param(self, symbol: Any, extra_data: Any = None) -> Any:
@@ -649,9 +735,10 @@ class IbWebRequestData(Feed):
 
 
 class IbWebRequestDataStock(IbWebRequestData):
-    """Class IbWebRequestDataStock"""
+    """Stock request feed for IB Web."""
+
     def __init__(self, data_queue: Any = None, **kwargs: Any) -> None:
-        """__init__ method"""
+        """Initialize stock feed."""
         super().__init__(data_queue, **kwargs)
         self.asset_type = kwargs.get('asset_type', 'STK')
         self._params = IbWebExchangeDataStock()
@@ -659,9 +746,10 @@ class IbWebRequestDataStock(IbWebRequestData):
 
 
 class IbWebRequestDataFuture(IbWebRequestData):
-    """Class IbWebRequestDataFuture"""
+    """Futures request feed for IB Web."""
+
     def __init__(self, data_queue: Any = None, **kwargs: Any) -> None:
-        """__init__ method"""
+        """Initialize futures feed."""
         super().__init__(data_queue, **kwargs)
         self.asset_type = kwargs.get('asset_type', 'FUT')
         self._params = IbWebExchangeDataFuture()
@@ -719,7 +807,10 @@ def _first_stock_contract(symbol: str, value: Any) -> dict[str, Any]:
 
 
 def _first_mapping_value(payload: dict[str, Any], *names: str) -> Any:
-    return next((payload[name] for name in names if payload.get(name) not in (None, '')), None)
+    return next(
+        (payload[name] for name in names if payload.get(name) not in (None, '')),
+        None,
+    )
 
 
 def _first_mapping_text(payload: dict[str, Any], *names: str) -> str:
