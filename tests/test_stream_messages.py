@@ -1,4 +1,4 @@
-"""Unit tests for IBW-07 stream batch array messages, reconnect replay, and wait_connected."""
+"""Unit tests for IB Web streams reusing bt_api_base BaseDataStream."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,11 @@ from typing import Any
 
 import pytest
 
-from bt_api_ib_web.runtime.base_stream import ConnectionState
+from bt_api_base.feeds.base_stream import (
+    BaseDataStream as CoreBaseDataStream,
+    ConnectionState as CoreConnectionState,
+)
+from bt_api_ib_web.runtime.base_stream import BaseDataStream, ConnectionState
 from bt_api_ib_web.runtime.stream import IbWebAccountStream, IbWebDataStream
 
 
@@ -23,9 +27,17 @@ class _StubSocket:
         self.closed = True
 
 
+def test_base_stream_reexports_canonical_bt_api_base_classes() -> None:
+    assert BaseDataStream is CoreBaseDataStream
+    assert ConnectionState is CoreConnectionState
+    assert issubclass(IbWebDataStream, CoreBaseDataStream)
+    assert issubclass(IbWebAccountStream, CoreBaseDataStream)
+
+
 def test_stream_defaults_and_batch_array_dispatch() -> None:
     q: queue.Queue[dict[str, Any]] = queue.Queue()
     stream = IbWebDataStream(data_queue=q, heartbeat_interval=60)
+    assert isinstance(stream, CoreBaseDataStream)
     assert stream.verify_ssl is True
     assert stream._build_ws_url().endswith('/v1/api/ws')
 
