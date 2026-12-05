@@ -237,3 +237,33 @@ class TestIbTickerData:
         assert projected["last_price"] == projected["price"] == 150
         assert projected["volume"] == 4567
         assert projected["timestamp"] is None
+
+    def test_ticker_handles_quote_prefixes_commas_invalid_strings_and_yaml_field_ids(self):
+        ticker = IbTickerData(
+            {
+                "31": "C1,250.50",
+                "84": "N/A",
+                "86": "H1,251.00",
+                "85": True,
+                "88": "nan",
+                "7059": "12,345.0",
+                "70": "1,260.0",
+                "71": "1,240.0",
+                "7291": "1,248.0",
+                "_updated": 1712217999,
+            },
+            symbol_name="NDX",
+            asset_type="STK",
+        )
+        ticker.init_data()
+
+        assert ticker.last_val == 1250.50
+        assert ticker.bid_val is None
+        assert ticker.ask_val == 1251.00
+        assert ticker.bid_size_val is None
+        assert ticker.ask_size_val is None
+        assert ticker.volume_val == 12345
+        assert ticker.high_val == 1260.0
+        assert ticker.low_val == 1240.0
+        assert ticker.close_val == 1248.0
+        assert ticker.get_server_time() == 1712217999.0

@@ -1,13 +1,19 @@
-"""Module-level docstring."""
+"""Typed ticker and market snapshot projection container for IB Web."""
 from __future__ import annotations
 
+import math
 from typing import Any
 
-from bt_api_ib_web.containers.ib._base import _IbContainerBase, _to_float, _to_int
+from bt_api_ib_web.containers.ib._base import (
+    _IbContainerBase,
+    _parse_finite_float,
+    _parse_finite_int,
+)
 
 
 class IbTickerData(_IbContainerBase):
-    """Class IbTickerData"""
+    """Market quote and snapshot container for IB Web."""
+
     def __init__(
         self,
         ticker_info: Any,
@@ -15,7 +21,7 @@ class IbTickerData(_IbContainerBase):
         asset_type: Any = 'STK',
         has_been_json_encoded: Any = False,
     ) -> None:
-        """__init__ method"""
+        """Initialize IB ticker container."""
         super().__init__(
             'ticker_info',
             ticker_info,
@@ -40,7 +46,7 @@ class IbTickerData(_IbContainerBase):
         self.timestamp_val: float | str | None = None
 
     def init_data(self) -> IbTickerData:
-        """init_data method"""
+        """Parse raw IB snapshot or WebSocket quote fields idempotently."""
         if self._initialized:
             return self
         info = self.ticker_info if isinstance(self.ticker_info, dict) else {}
@@ -48,81 +54,94 @@ class IbTickerData(_IbContainerBase):
             info.get('topic')
         )
         self.instrument_id = str(conid) if conid not in (None, '') else None
-        self.contract_symbol = str(
-            _first_value(info, 'symbol')
-            or self.symbol_name
-            or self.instrument_id
-            or ''
-        ) or None
+        self.contract_symbol = (
+            str(
+                _first_value(info, 'symbol')
+                or self.symbol_name
+                or self.instrument_id
+                or ''
+            )
+            or None
+        )
         self.exchange_id = _first_text(info, 'exchange', 'listingExchange') or None
         self.bid_val = _optional_float(info, 'bid', '84', 'bidPrice')
         self.ask_val = _optional_float(info, 'ask', '86', 'askPrice')
-        self.bid_size_val = _optional_float(info, 'bidSize', '85', 'bid_volume')
-        self.ask_size_val = _optional_float(info, 'askSize', '88', 'ask_volume')
+        self.bid_size_val = _optional_float(
+            info, 'bidSize', '85', 'bid_volume', allow_quote_prefix=False
+        )
+        self.ask_size_val = _optional_float(
+            info, 'askSize', '88', 'ask_volume', allow_quote_prefix=False
+        )
         self.last_val = _optional_float(info, 'last', '31', 'lastPrice')
-        self.last_size_val = _optional_float(info, 'lastSize')
-        self.volume_val = _optional_int(info, 'volume', '87')
-        self.high_val = _optional_float(info, 'high', 'highPrice')
-        self.low_val = _optional_float(info, 'low', 'lowPrice')
-        self.close_val = _optional_float(info, 'close', 'closePrice')
-        self.timestamp_val = info.get('time')
+        self.last_size_val = _optional_float(
+            info, 'lastSize', allow_quote_prefix=False
+        )
+        self.volume_val = _optional_int(info, 'volume', '87', '7059')
+        self.high_val = _optional_float(info, 'high', '70', 'highPrice')
+        self.low_val = _optional_float(info, 'low', '71', 'lowPrice')
+        self.close_val = _optional_float(info, 'close', '7291', 'closePrice')
+        self.timestamp_val = _first_value(info, 'time', '_updated')
         self._initialized = True
         return self
 
     def get_local_update_time(self) -> float:
-        """get_local_update_time method"""
-        return (
-            float(self.timestamp_val)
-            if isinstance(self.timestamp_val, (int, float))
-            else 0.0
-        )
+        """Return numeric update timestamp or 0.0."""
+        if (
+            isinstance(self.timestamp_val, (int, float))
+            and not isinstance(self.timestamp_val, bool)
+            and math.isfinite(float(self.timestamp_val))
+        ):
+            return float(self.timestamp_val)
+        return 0.0
 
     def get_symbol_name(self) -> str:
-        """get_symbol_name method"""
+        """Return resolved symbol name."""
         return str(self.contract_symbol or self.symbol_name or '')
 
     def get_ticker_symbol_name(self) -> str | None:
-        """get_ticker_symbol_name method"""
+        """Return ticker symbol name or None."""
         return self.contract_symbol or self.symbol_name
 
     def get_asset_type(self) -> str:
-        """get_asset_type method"""
+        """Return asset type string."""
         return str(self.asset_type)
 
     def get_server_time(self) -> float | None:
-        """get_server_time method"""
-        return (
-            float(self.timestamp_val)
-            if isinstance(self.timestamp_val, (int, float))
-            else None
-        )
+        """Return numeric server timestamp or None."""
+        if (
+            isinstance(self.timestamp_val, (int, float))
+            and not isinstance(self.timestamp_val, bool)
+            and math.isfinite(float(self.timestamp_val))
+        ):
+            return float(self.timestamp_val)
+        return None
 
     def get_bid_price(self) -> float | None:
-        """get_bid_price method"""
+        """Return best bid price."""
         return self.bid_val
 
     def get_ask_price(self) -> float | None:
-        """get_ask_price method"""
+        """Return best ask price."""
         return self.ask_val
 
     def get_bid_volume(self) -> float | None:
-        """get_bid_volume method"""
+        """Return best bid size."""
         return self.bid_size_val
 
     def get_ask_volume(self) -> float | None:
-        """get_ask_volume method"""
+        """Return best ask size."""
         return self.ask_size_val
 
     def get_last_price(self) -> float | None:
-        """get_last_price method"""
+        """Return last traded price."""
         return self.last_val
 
     def get_last_volume(self) -> float | None:
-        """get_last_volume method"""
+        """Return last traded size."""
         return self.last_size_val
 
     def get_all_data(self) -> dict[str, Any]:
-        """get_all_data method"""
+        """Return all normalized ticker attributes."""
         return {
             'exchange_name': self.exchange_name,
             'symbol': self.contract_symbol,
@@ -163,7 +182,9 @@ class IbTickerData(_IbContainerBase):
 
 def _first_value(payload: dict[str, Any], *keys: str) -> Any:
     for key in keys:
-        value = payload.get(key)
+        if key not in payload:
+            continue
+        value = payload[key]
         if value is not None and value != '':
             return value
     return None
@@ -174,24 +195,28 @@ def _first_text(payload: dict[str, Any], *keys: str) -> str:
     return str(value or '').strip()
 
 
-def _optional_float(payload: dict[str, Any], *keys: str) -> float | None:
-    value = _first_value(payload, *keys)
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return _to_float(value)
-    except (TypeError, ValueError):
-        return None
+def _optional_float(
+    payload: dict[str, Any], *keys: str, allow_quote_prefix: bool = True
+) -> float | None:
+    for key in keys:
+        if key not in payload:
+            continue
+        parsed = _parse_finite_float(
+            payload[key], allow_quote_prefix=allow_quote_prefix
+        )
+        if parsed is not None:
+            return parsed
+    return None
 
 
 def _optional_int(payload: dict[str, Any], *keys: str) -> int | None:
-    value = _first_value(payload, *keys)
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return _to_int(value)
-    except (TypeError, ValueError):
-        return None
+    for key in keys:
+        if key not in payload:
+            continue
+        parsed = _parse_finite_int(payload[key])
+        if parsed is not None:
+            return parsed
+    return None
 
 
 def _topic_conid(value: Any) -> Any:
