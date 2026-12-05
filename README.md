@@ -18,8 +18,10 @@ This package provides direct Interactive Brokers Client Portal REST/WebSocket re
 
 TLS certificate verification is enabled by default (`verify_ssl=True`). When connecting to a local Client Portal Gateway that uses a self-signed certificate, explicitly pass `verify_ssl=False` or set `IB_WEB_VERIFY_SSL=false`.
 
-### Direct projections
+### Direct projections & Official Web API Coverage
 
+- **Full Official REST & Async Surface (`runtime/mixins/`)**: Modeled on `bt_api_okx` and `bt_api_binance`, `IbWebRequestData` (and asset feeds `IbWebRequestDataStock`, `IbWebRequestDataFuture`, `IbWebRequestDataOption`, `IbWebRequestDataForex`) mounts 7 domain mixins covering Session & OAuth 1.0a/2.0, Contracts/SecDef/FX, MarketData & HMDS, Orders/Modify/What-If/Combos/Algos, Portfolio/Ledger/v2 Positions/PortfolioAnalyst (`/pa/*`), Scanners/Alerts/Watchlists/FYIs/FA Allocation/`/gw/api/v1/*` Account Management, and `AsyncFeedMixin` (`async_*` queue methods).
+- **Full WebSocket Channels (`runtime/stream.py`)**: Market data (`smd+`/`umd+`, including `conid@EXCHANGE`), Level II deep book (`sbd+`/`ubd+`), streaming historical bars (`smh+`/`umh+`), live orders/PnL/trades (`sor`/`uor+`, `spl`/`upl+`, `str`/`utr`), optional `{"session": ...}` handshake, and `act`/`sts`/`ntf`/`blt` system routing.
 - Account balance projection preserves `AvailableFunds` when its value is zero, derives available funds from equity less initial margin when the field is absent, and resolves nested summary currencies.
 - Position projection normalizes Client Portal aliases, keeps signed size, absolute volume, and long/short direction, and omits mark-price fields when no market price is present.
 - Market projection maps Client Portal fields 84, 85, 86, 88, 31, 87, 7059, 70, 71, 7291, and `_updated`, strips quote status prefixes (`C`/`H`), and extracts the contract ID from an `smd` topic.
@@ -58,10 +60,11 @@ bt_api_ib_web/
 ├── src/bt_api_ib_web/
 │   ├── plugin.py              # Explicit feed registration
 │   ├── runtime/
-│   │   ├── feed.py            # Stock and futures request feeds
-│   │   └── stream.py          # Direct market and account streams
+│   │   ├── feed.py            # Stock/Future/Option/Forex request feeds
+│   │   ├── mixins/            # Domain REST & async_* mixins
+│   │   └── stream.py          # Market, depth, history, and account streams
 │   ├── containers/            # Typed IB Web projections
-│   └── configs/               # Package configuration
+│   └── configs/               # Unified ib.yaml configuration
 ├── tests/
 └── docs/
     └── index.md
@@ -95,8 +98,10 @@ MIT License - see [LICENSE](LICENSE) for details.
 
 默认启用 TLS 证书校验（`verify_ssl=True`）。连接使用自签名证书的本地 Client Portal Gateway 时，请显式传入 `verify_ssl=False` 或设置环境变量 `IB_WEB_VERIFY_SSL=false`。
 
-### 直连投影
+### 直连投影与官方全量 API 覆盖
 
+- **官方全量 REST 与异步接口（`runtime/mixins/`）**：参考 `bt_api_okx` 与 `bt_api_binance` 的业务域 Mixin 架构，`IbWebRequestData`（及 `IbWebRequestDataStock`、`IbWebRequestDataFuture`、`IbWebRequestDataOption`、`IbWebRequestDataForex`）完整覆盖会话与 OAuth 1.0a/2.0、合约/期权链/交易规则/汇率、多合约快照与 HMDS 历史行情、改单 `modify_order`/试算 `preview_order`/组合单 `conidex`/金额单 `cashQty`/算法单、多币种账本 Ledger/`portfolio2` 近实时持仓/PortfolioAnalyst（`/pa/*`）、市场扫描器/价格预警/自选股/FYI 通知/FA 分配/`/gw/api/v1/*` 账户管理，以及全套 `async_*` 非阻塞队列接口。
+- **完整 WebSocket 实时频道（`runtime/stream.py`）**：支持行情订阅与退订（`smd+`/`umd+`，含 `conid@EXCHANGE`）、二级深度账本（`sbd+`/`ubd+`）、流式历史 K 线（`smh+`/`umh+`）、订单/盈亏/成交实时推送与退订（`sor`/`uor+`、`spl`/`upl+`、`str`/`utr`）、非浏览器会话 `{"session": ...}` 握手以及 `act`/`sts`/`ntf`/`blt` 系统消息路由。
 - 账户余额投影在 `AvailableFunds` 为零时保留零值；字段缺失时使用权益减初始保证金推导可用资金，并支持从嵌套摘要结构解析币种。
 - 持仓投影归一化 Client Portal 字段别名，保留带符号 size、绝对值 volume 和多空方向，且在源数据未提供市价时不注入虚假零市价。
 - 行情投影映射 Client Portal 字段 84、85、86、88、31、87、7059、70、71、7291 与 `_updated`，自动剥离行情状态前缀（`C`/`H`），并可从 `smd` topic 解析合约 ID。

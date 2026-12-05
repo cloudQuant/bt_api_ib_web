@@ -6,7 +6,7 @@
 
 TLS certificate verification is enabled by default (`verify_ssl=True`). For local self-signed Client Portal Gateways, pass `verify_ssl=False` or set `IB_WEB_VERIFY_SSL=false`.
 
-Package-level projections include account balance fields, Client Portal position aliases, market snapshot fields (`84`/`85`/`86`/`88`/`31`/`87`/`7059`/`70`/`71`/`7291`/`_updated`) with topic `conid`, Client Portal historical OHLC bar/order/trade containers, and direct contract search/details including futures multiplier and expiry. These projections are usable by direct feed consumers.
+Package-level projections include account balance fields, Client Portal position aliases, market snapshot fields (`84`/`85`/`86`/`88`/`31`/`87`/`7059`/`70`/`71`/`7291`/`_updated`) with topic `conid`, Client Portal historical OHLC bar/order/trade containers, and direct contract search/details including futures multiplier and expiry. Direct feeds (`IbWebRequestDataStock`, `IbWebRequestDataFuture`, `IbWebRequestDataOption`, `IbWebRequestDataForex`) also expose full official IBKR Web API v1.0 domain mixins (Session & OAuth, Contracts/SecDef/FX, MarketData & HMDS, Orders/Modify/What-If/Combos/Algos, Portfolio/Ledger/PortfolioAnalyst, Scanners/Alerts/Watchlists/FYIs/FA/`/gw/api/v1/*`, and `async_*` queue methods) plus full Client Portal WebSocket channels (`smd`/`umd`, `sbd`/`ubd`, `smh`/`umh`, `sor`/`uor`, `spl`/`upl`, `str`/`utr`).
 
 The legacy `IbWebGatewayAdapter` implementation and export have been removed. This package does not create ServiceHost MarketHub or complete `AccountObservation` projections, or claim a managed service integration. Live managed writes must go through `ServiceExecutionSession` and service-v2 after host integration.
 
@@ -18,7 +18,7 @@ See the README for requirements and supported projection details.
 
 默认启用 TLS 证书校验（`verify_ssl=True`）；若连接使用自签名证书的本地 Client Portal Gateway，可显式传入 `verify_ssl=False` 或配置 `IB_WEB_VERIFY_SSL=false`。
 
-包级投影包含账户余额字段、Client Portal 持仓别名、含 topic `conid` 的行情字段（`84`/`85`/`86`/`88`/`31`/`87`/`7059`/`70`/`71`/`7291`/`_updated`）、Client Portal 原生历史 K 线/订单/成交容器，以及包含期货乘数和到期日的直连合约搜索/详情。直连 feed 使用者可以调用这些投影。
+包级投影包含账户余额字段、Client Portal 持仓别名、含 topic `conid` 的行情字段（`84`/`85`/`86`/`88`/`31`/`87`/`7059`/`70`/`71`/`7291`/`_updated`）、Client Portal 原生历史 K 线/订单/成交容器，以及包含期货乘数和到期日的直连合约搜索/详情。直连 Feed（`IbWebRequestDataStock`、`IbWebRequestDataFuture`、`IbWebRequestDataOption`、`IbWebRequestDataForex`）同时按业务域提供完整官方 IBKR Web API v1.0 同步与 `async_*` 异步方法（会话与 OAuth、合约/期权链/汇率、快照与 HMDS 历史行情、改单/What-If 试算/组合单/算法单、多币种账本/近实时持仓/PortfolioAnalyst、扫描器/预警/自选股/FYI/FA 分配/`/gw/api/v1/*` 账户管理）及完整 WebSocket 实时频道（`smd`/`umd`、`sbd`/`ubd` 深度、`smh`/`umh` 历史流、`sor`/`uor`、`spl`/`upl`、`str`/`utr`）。
 
 旧 `IbWebGatewayAdapter` 实现和导出已移除。当前包不构造 ServiceHost MarketHub 或完整 `AccountObservation` 投影，也不代表托管服务集成已经完成。宿主集成后，托管实盘写操作应经由 `ServiceExecutionSession` 和 service-v2。
 
