@@ -4,6 +4,7 @@
 - **基线分支 / Commit**：`dev` (`14a9523`)
 - **审计方法**：`claude-bughunter`（状态转换、并发与生命周期、假值/数值边界、契约一致性）+ `security-audit-skill`（信任边界、凭据与会话卫生、传输层 TLS/重定向防护、注入与路径遍历防护、CI 供应链最小权限）
 - **基线测试状态**：`321 passed, 9 warnings`
+- **完成测试状态**：`354 passed, 0 warnings`
 
 ---
 
@@ -23,18 +24,18 @@
 
 | 编号 | 维度 | 严重级别 | 模块 / 文件 | 核心问题摘要 | 状态 | Commit |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `IBW-01` | Security / Bug | High | `configs/ibkr_cookies.json`, `.gitignore`, `runtime/browser_cookies.py` | 移除 Git 追踪的会话 Cookie 文件；Cookie 落盘强制 `0o600` 原子写入；修复 `#HttpOnly_` Netscape 解析、空键过滤与 `urlparse` 域名提取 | Pending | - |
-| `IBW-02` | Security / Bug | High | `runtime/session.py` | 默认启用 `verify_ssl=True` 对齐 `bt_api_base`；移除导入期全局 `urllib3.disable_warnings`；禁用重定向、关闭 `Response`、防护非 JSON 200 响应及安装态 `project_root()` 越界 | Pending | - |
-| `IBW-03` | Security / Bug | High | `runtime/feed.py`, `exchange_data.py` | 修复 `overrides` 屏蔽全部 `IB_WEB_*` 环境变量的缺陷；修复 `disconnect()` 泄漏父类 `HttpClient` 与 `AsyncBase` 后台线程；增加路径参数/Bearer 头安全校验与异常日志脱敏 | Pending | - |
-| `IBW-04` | Bug / Trading Safety | Critical | `runtime/feed.py` | 修复 `_parse_order_type` 未知方向静默下成 `BUY` 单、止损单丢失价格、`aux_price=0.0` 假值丢弃、`tif_map` 未生效及多级订单警告确认未闭环 | Pending | - |
-| `IBW-05` | Bug / Performance | High | `runtime/feed.py` | 修复 `get_kline` 将 `bar` 与 `period` 颠倒并传入非法 `bar="100"`；利用 `_subscribed_conids` 消除 `get_tick` 重复 500ms 阻塞；修复 `resolve_conid` 大小写、`bool` 陷阱与搜索回退 | Pending | - |
-| `IBW-06` | Bug / Concurrency | High | `runtime/feed.py` | 补齐 `_capabilities()` 声明的 `query_order`、`cancel_all`、`make_orders` 实现；修复 `get_position` 误抛 `NotImplementedError` 与吞异常；修复 `_ensure_session` 单调时钟与锁竞态 | Pending | - |
-| `IBW-07` | Bug / Concurrency | High | `runtime/base_stream.py`, `runtime/stream.py` | 修复 WS JSON 数组消息被静默丢弃、重连过早重订阅、心跳线程累积泄漏、旧连接回调竞态、`_build_ws_url` 重复后缀、`wait_connected` 死循环与默认 TLS/握手鉴权头 | Pending | - |
-| `IBW-08` | Bug / Data Integrity | High | `containers/ib/_base.py`, `containers/ib/ib_ticker.py` | 修复 `IbTickerData` 将非法文本/状态前缀价格静默污染为 `0.0`、`_to_int`/`_to_float` 拒绝 `bool`/`NaN`/`Inf` 与浮点整数转换崩溃，补齐 `7059`/`70`/`71`/`7291`/`_updated` 字段映射 | Pending | - |
-| `IBW-09` | Bug / Compatibility | Medium | `containers/ib/ib_bar.py` | 兼容 Client Portal `/iserver/marketdata/history` 原生单字母 K 线字段 (`t`/`o`/`h`/`l`/`c`/`v`) 并保持 `0.0` 与空值边界一致 | Pending | - |
-| `IBW-10` | Bug / Trading Safety | High | `containers/ib/ib_order.py`, `containers/ib/ib_trade.py`, `normalization_policy.py` | 修复 `IbTradeData` 将 Client Portal `"B"`/`"BUY"` 买单成交反转为 `'sell'`；补齐订单与成交容器的 Client Portal 原生字段别名、状态映射与 `None` 防护 | Pending | - |
-| `IBW-11` | Bug / Data Integrity | Medium | `containers/ib/ib_account.py`, `containers/ib/ib_position.py` | 修复 `IbAccountData` 遇到 `None` 提前终止别名回退及 `Currency=None` 字符串化；修复 `IbPositionData` 未提供市价时注入假 `0.0` 市价 | Pending | - |
-| `IBW-12` | Security / Engineering | Low | `.github/workflows/ci.yml`, `.github/workflows/publish.yml`, `pyproject.toml`, `README.md`, `docs/index.md` | 补齐 CI 最小权限 `permissions`、`dev` 分支触发、`timeout-minutes` 与 `publish_target` 路由；注册 pytest markers 消除全部告警；同步中英文文档 | Pending | - |
+| `IBW-01` | Security / Bug | High | `configs/ibkr_cookies.json`, `.gitignore`, `runtime/browser_cookies.py` | 移除 Git 追踪的会话 Cookie 文件；Cookie 落盘强制 `0o600` 原子写入；修复 `#HttpOnly_` Netscape 解析、空键过滤与 `urlparse` 域名提取 | Completed | `e0e06ee` |
+| `IBW-02` | Security / Bug | High | `runtime/session.py` | 默认启用 `verify_ssl=True` 对齐 `bt_api_base`；移除导入期全局 `urllib3.disable_warnings`；禁用重定向、关闭 `Response`、防护非 JSON 200 响应及安装态 `project_root()` 越界 | Completed | `f2b52c5` |
+| `IBW-03` | Security / Bug | High | `runtime/feed.py`, `exchange_data.py` | 修复 `overrides` 屏蔽全部 `IB_WEB_*` 环境变量的缺陷；修复 `disconnect()` 泄漏父类 `HttpClient` 与 `AsyncBase` 后台线程；增加路径参数/Bearer 头安全校验与异常日志脱敏 | Completed | `3d77992` |
+| `IBW-04` | Bug / Trading Safety | Critical | `runtime/feed.py` | 修复 `_parse_order_type` 未知方向静默下成 `BUY` 单、止损单丢失价格、`aux_price=0.0` 假值丢弃、`tif_map` 未生效及多级订单警告确认未闭环 | Completed | `e52ce6e` |
+| `IBW-05` | Bug / Performance | High | `runtime/feed.py` | 修复 `get_kline` 将 `bar` 与 `period` 颠倒并传入非法 `bar="100"`；利用 `_subscribed_conids` 消除 `get_tick` 重复 500ms 阻塞；修复 `resolve_conid` 大小写、`bool` 陷阱与搜索回退 | Completed | `180885e` |
+| `IBW-06` | Bug / Concurrency | High | `runtime/feed.py` | 补齐 `_capabilities()` 声明的 `query_order`、`cancel_all`、`make_orders` 实现；修复 `get_position` 误抛 `NotImplementedError` 与吞异常；修复 `_ensure_session` 单调时钟与锁竞态 | Completed | `7d16a2e` |
+| `IBW-07` | Bug / Concurrency | High | `runtime/base_stream.py`, `runtime/stream.py` | 修复 WS JSON 数组消息被静默丢弃、重连过早重订阅、心跳线程累积泄漏、旧连接回调竞态、`_build_ws_url` 重复后缀、`wait_connected` 死循环与默认 TLS/握手鉴权头 | Completed | `14dcef6` |
+| `IBW-08` | Bug / Data Integrity | High | `containers/ib/_base.py`, `containers/ib/ib_ticker.py` | 修复 `IbTickerData` 将非法文本/状态前缀价格静默污染为 `0.0`、`_to_int`/`_to_float` 拒绝 `bool`/`NaN`/`Inf` 与浮点整数转换崩溃，补齐 `7059`/`70`/`71`/`7291`/`_updated` 字段映射 | Completed | `6c73712` |
+| `IBW-09` | Bug / Compatibility | Medium | `containers/ib/ib_bar.py` | 兼容 Client Portal `/iserver/marketdata/history` 原生单字母 K 线字段 (`t`/`o`/`h`/`l`/`c`/`v`) 并保持 `0.0` 与空值边界一致 | Completed | `e333212` |
+| `IBW-10` | Bug / Trading Safety | High | `containers/ib/ib_order.py`, `containers/ib/ib_trade.py`, `normalization_policy.py` | 修复 `IbTradeData` 将 Client Portal `"B"`/`"BUY"` 买单成交反转为 `'sell'`；补齐订单与成交容器的 Client Portal 原生字段别名、状态映射与 `None` 防护 | Completed | `66d493f` |
+| `IBW-11` | Bug / Data Integrity | Medium | `containers/ib/ib_account.py`, `containers/ib/ib_position.py` | 修复 `IbAccountData` 遇到 `None` 提前终止别名回退及 `Currency=None` 字符串化；修复 `IbPositionData` 未提供市价时注入假 `0.0` 市价 | Completed | `efc81a3` |
+| `IBW-12` | Security / Engineering | Low | `.github/workflows/ci.yml`, `.github/workflows/publish.yml`, `pyproject.toml`, `README.md`, `docs/index.md` | 补齐 CI 最小权限 `permissions`、`dev` 分支触发、`timeout-minutes` 与 `publish_target` 路由；注册 pytest markers 消除全部告警；同步中英文文档 | Completed | `36e76a2` |
 
 ---
 
