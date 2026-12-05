@@ -30,6 +30,7 @@ from bt_api_ib_web.exchange_data import (
     validate_url_segment,
 )
 from bt_api_ib_web.runtime.browser_cookies import get_ibkr_cookies
+from bt_api_ib_web.runtime.mixins.async_mixin import AsyncFeedMixin
 from bt_api_ib_web.runtime.mixins.contract_mixin import ContractMixin
 from bt_api_ib_web.runtime.mixins.market_data_mixin import MarketDataMixin
 from bt_api_ib_web.runtime.mixins.order_mixin import OrderMixin
@@ -72,6 +73,7 @@ def _validate_bearer_token(token: Any) -> str:
 
 
 class IbWebRequestData(
+    AsyncFeedMixin,
     SessionMixin,
     ContractMixin,
     MarketDataMixin,
@@ -179,6 +181,7 @@ class IbWebRequestData(
             Capability.MAKE_ORDER,
             Capability.CANCEL_ORDER,
             Capability.CANCEL_ALL,
+            Capability.CANCEL_ALL_SYMBOL,
             Capability.QUERY_ORDER,
             Capability.QUERY_OPEN_ORDERS,
             Capability.GET_DEALS,
@@ -186,6 +189,13 @@ class IbWebRequestData(
             Capability.GET_ACCOUNT,
             Capability.GET_POSITION,
             Capability.BATCH_ORDER,
+            Capability.CONDITIONAL_ORDER,
+            Capability.TRAILING_STOP,
+            Capability.OCO_ORDER,
+            Capability.MARKET_STREAM,
+            Capability.ACCOUNT_STREAM,
+            Capability.GET_EXCHANGE_INFO,
+            Capability.GET_SERVER_TIME,
         }
 
     def _sensitive_values(self) -> tuple[Any, ...]:
@@ -1095,6 +1105,18 @@ class IbWebRequestDataFuture(IbWebRequestData):
     """Futures request feed for IB Web."""
 
     DEFAULT_ASSET_TYPE = 'FUT'
+
+
+class IbWebRequestDataOption(IbWebRequestData):
+    """Options request feed for IB Web."""
+
+    DEFAULT_ASSET_TYPE = 'OPT'
+
+
+class IbWebRequestDataForex(IbWebRequestData):
+    """Forex (CASH) request feed for IB Web."""
+
+    DEFAULT_ASSET_TYPE = 'CASH'
 
 
 def _coerce_positive_quantity(value: Any) -> int | float:
