@@ -113,7 +113,7 @@ class IbWebRequestData(Feed):
             )
             self._authenticated = False
             self._session_lock = threading.Lock()
-            self._last_session_check = 0.0
+            self._last_session_check: float | None = None
             self._session_check_interval = 60.0
             self._subscribed_conids: set[int] = set()
             self._symbol_info_cache: dict[str, dict[str, Any]] = {}
@@ -394,21 +394,34 @@ class IbWebRequestData(Feed):
         return self._authenticated
 
     def _ensure_session(self) -> None:
-        now = time.time()
-        if now - self._last_session_check <= self._session_check_interval:
+        now = time.monotonic()
+        last_check = self._last_session_check
+        if (
+            self._authenticated
+            and last_check is not None
+            and (now - last_check) <= self._session_check_interval
+        ):
             return
         with self._session_lock:
-            if now - self._last_session_check <= self._session_check_interval:
+            now = time.monotonic()
+            last_check = self._last_session_check
+            if (
+                self._authenticated
+                and last_check is not None
+                and (now - last_check) <= self._session_check_interval
+            ):
                 return
             try:
                 self._authenticated = self._update_auth_state()
                 if not self._authenticated:
                     self.connect()
             except Exception as exc:
+                self._authenticated = False
                 self.request_logger.warning(
                     'Session check failed: %s', self._sanitize_exc(exc)
                 )
-            self._last_session_check = now
+            if self._authenticated:
+                self._last_session_check = time.monotonic()
 
     def search_stocks(self, symbols: str, extra_data: Any = None, **kwargs: Any) -> Any:
         """Search stock contracts via /trsrv/stocks."""
@@ -753,6 +766,57 @@ class IbWebRequestData(Feed):
         )
         return self._handle_order_reply(response, auto_confirm=auto_confirm)
 
+    def make_orders(
+        self, orders: list[dict[str, Any]], extra_data: Any = None, **kwargs: Any
+    ) -> Any:
+        """Submit a validated batch of orders to Client Portal."""
+        if not isinstance(orders, list) or not orders:
+            raise ValueError('orders must be a non-empty list')
+        account_id = self._get_account_id(extra_data)
+        built_orders: list[dict[str, Any]] = []
+        for spec in orders:
+            if not isinstance(spec, dict):
+                raise ValueError('Each batch order item must be a dict')
+            item_extra = dict(extra_data) if isinstance(extra_data, dict) else {}
+            if isinstance(spec.get('extra_data'), dict):
+                item_extra.update(spec['extra_data'])
+            for opt_key in ('tif', 'aux_price', 'conid', 'side'):
+                if opt_key in spec and opt_key not in item_extra:
+                    item_extra[opt_key] = spec[opt_key]
+            built_orders.append(
+                self._build_order_payload(
+                    symbol=spec.get('symbol', spec.get('conid')),
+                    volume=spec.get('volume', spec.get('quantity')),
+                    price=spec.get('price'),
+                    order_type=str(spec.get('order_type', spec.get('orderType', 'buy-limit'))),
+                    client_order_id=spec.get('client_order_id', spec.get('cOID')),
+                    extra_data=item_extra,
+                )
+            )
+        auto_confirm = bool(
+            extra_data.get('auto_confirm', True)
+            if isinstance(extra_data, dict)
+            else kwargs.get('auto_confirm', True)
+        )
+        response = self._post(
+            f'/iserver/account/{account_id}/orders',
+            json_data={'orders': built_orders},
+        )
+        return self._handle_order_reply(response, auto_confirm=auto_confirm)
+
+    def batch_order(
+        self, orders: list[dict[str, Any]], extra_data: Any = None, **kwargs: Any
+    ) -> Any:
+        """Alias for make_orders matching Capability.BATCH_ORDER."""
+        return self.make_orders(orders, extra_data=extra_data, **kwargs)
+
+    def query_order(
+        self, symbol: Any, order_id: Any, extra_data: Any = None, **kwargs: Any
+    ) -> Any:
+        """Query single order status via Client Portal."""
+        safe_order_id = _validate_url_segment('order_id', order_id)
+        return self._get(f'/iserver/account/order/status/{safe_order_id}')
+
     def cancel_order(
         self, symbol: Any, order_id: Any, extra_data: Any = None, **kwargs: Any
     ) -> Any:
@@ -761,13 +825,70 @@ class IbWebRequestData(Feed):
         safe_order_id = _validate_url_segment('order_id', order_id)
         return self._delete(f'/iserver/account/{account_id}/order/{safe_order_id}')
 
+    def cancel_all(
+        self, symbol: Any = None, extra_data: Any = None, **kwargs: Any
+    ) -> list[Any]:
+        """Cancel all active open orders (optionally filtered by symbol or conid)."""
+        payload = self.get_open_orders(symbol=symbol, extra_data=extra_data, **kwargs)
+        if isinstance(payload, dict):
+            rows = payload.get('orders', [])
+        elif isinstance(payload, list):
+            rows = payload
+        else:
+            rows = []
+        target_symbol = (
+            str(symbol).strip().upper()
+            if symbol not in (None, '', 'ALL')
+            else None
+        )
+        target_conid = (
+            _coerce_positive_conid(extra_data.get('conid'))
+            if isinstance(extra_data, dict)
+            else None
+        ) or (_coerce_positive_conid(symbol) if target_symbol else None)
+        terminal_statuses = {
+            'filled',
+            'cancelled',
+            'canceled',
+            'apicancelled',
+            'inactive',
+            'expired',
+        }
+        results: list[Any] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            status = str(row.get('status', row.get('order_status', ''))).strip().lower()
+            if status in terminal_statuses:
+                continue
+            if target_symbol is not None:
+                row_conid = _coerce_positive_conid(row.get('conid'))
+                row_sym = str(
+                    row.get('ticker', row.get('symbol', row.get('localSymbol', '')))
+                ).strip().upper()
+                if target_conid is not None:
+                    if row_conid != target_conid and row_sym != target_symbol:
+                        continue
+                elif row_sym != target_symbol:
+                    continue
+            oid = row.get('orderId', row.get('order_id'))
+            if oid in (None, ''):
+                continue
+            results.append(self.cancel_order(symbol, oid, extra_data=extra_data))
+        return results
+
     def get_open_orders(
         self, symbol: Any = None, extra_data: Any = None, **kwargs: Any
     ) -> Any:
         """Fetch active orders for the configured account."""
         params: dict[str, Any] = {'force': 'true'}
-        if getattr(self, 'account_id', None):
-            params['accountId'] = _validate_url_segment('account_id', self.account_id)
+        account_override = (
+            extra_data.get('account_id')
+            if isinstance(extra_data, dict) and extra_data.get('account_id')
+            else getattr(self, 'account_id', None)
+        )
+        if account_override:
+            params['accountId'] = _validate_url_segment('account_id', account_override)
         if isinstance(extra_data, dict) and 'filters' in extra_data:
             params['filters'] = extra_data['filters']
         return self._get('/iserver/account/orders', params=params)
@@ -775,22 +896,40 @@ class IbWebRequestData(Feed):
     def get_position(
         self, symbol: Any = None, extra_data: Any = None, **kwargs: Any
     ) -> Any:
-        """Fetch portfolio positions."""
+        """Fetch portfolio positions without masking transport errors."""
         account_id = self._get_account_id(extra_data)
-        if self.has_cookies():
-            try:
-                return self._get(
-                    f'/portfolio/{account_id}/positions/{kwargs.get("page_id", 0)}'
-                )
-            except Exception as exc:
-                self.request_logger.debug(
-                    'Portfolio positions endpoint failed, falling back: %s',
-                    self._sanitize_exc(exc),
-                )
-        raise NotImplementedError(
-            'get_position requires browser session authentication. '
-            'Please set IB_WEB_COOKIE_SOURCE=browser or use a cookie file.'
+        raw_page_id = kwargs.get(
+            'page_id',
+            extra_data.get('page_id', 0) if isinstance(extra_data, dict) else 0,
         )
+        if isinstance(raw_page_id, bool):
+            raise ValueError('Invalid page_id')
+        try:
+            page_id = int(raw_page_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f'Invalid page_id: {raw_page_id!r}') from exc
+        if page_id < 0:
+            raise ValueError('Invalid page_id')
+        positions = self._get(f'/portfolio/{account_id}/positions/{page_id}')
+        if (
+            symbol not in (None, '', 'ALL')
+            and isinstance(positions, list)
+        ):
+            target = str(symbol).strip().upper()
+            target_conid = _coerce_positive_conid(symbol)
+            return [
+                row
+                for row in positions
+                if isinstance(row, dict)
+                and (
+                    (target_conid is not None and _coerce_positive_conid(row.get('conid')) == target_conid)
+                    or str(
+                        row.get('ticker', row.get('symbol', row.get('contractDesc', '')))
+                    ).strip().upper()
+                    == target
+                )
+            ]
+        return positions
 
     def get_account(
         self, symbol: str = 'ALL', extra_data: Any = None, **kwargs: Any
@@ -813,8 +952,24 @@ class IbWebRequestData(Feed):
         extra_data: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """Fetch recent trade executions."""
-        return self._get('/iserver/account/trades')
+        """Fetch recent trade executions with optional days/accountId filters."""
+        params: dict[str, Any] = {}
+        account_override = (
+            extra_data.get('account_id')
+            if isinstance(extra_data, dict) and extra_data.get('account_id')
+            else getattr(self, 'account_id', None)
+        )
+        if account_override:
+            params['accountId'] = _validate_url_segment('account_id', account_override)
+        days = kwargs.get(
+            'days',
+            extra_data.get('days') if isinstance(extra_data, dict) else None,
+        )
+        if days not in (None, ''):
+            if isinstance(days, bool) or int(days) <= 0:
+                raise ValueError('days must be a positive integer')
+            params['days'] = str(int(days))
+        return self._get('/iserver/account/trades', params=params or None)
 
     def _resolve_conid_param(self, symbol: Any, extra_data: Any = None) -> int:
         if isinstance(symbol, bool):
