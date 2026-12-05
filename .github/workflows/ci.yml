@@ -2,11 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, dev]
     tags: [v*]
   pull_request:
-    branches: [main, master]
+    branches: [main, master, dev]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -34,7 +37,7 @@ jobs:
       - name: Ruff format
         run: ruff format --check src/
       - name: MyPy
-        run: mypy src/ --ignore-missing-imports || true
+        run: mypy src/ --ignore-missing-imports
 
   test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
@@ -79,6 +82,7 @@ jobs:
   publish:
     name: Publish
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [quality, test, build]
     if: startsWith(github.ref, 'refs/tags/v')
     steps:

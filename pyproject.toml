@@ -80,3 +80,10 @@ IB_WEB = "bt_api_base.execution_ledger_identity_policy:legacy_ledger_policy"
 
 [project.entry-points."bt_api.account_risk_source_policies"]
 IB_WEB = "bt_api_base.account_risk_source_policy:legacy_account_risk_source_policy"
+
+[tool.pytest.ini_options]
+markers = [
+    "kline: historical bar and kline configuration/container tests",
+    "ticker: market snapshot and ticker quote tests",
+    "orderbook: order book depth snapshot tests",
+]

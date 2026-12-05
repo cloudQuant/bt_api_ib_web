@@ -1,4 +1,4 @@
-﻿# Interactive Brokers Web API
+# Interactive Brokers Web API
 
 Interactive Brokers Web API plugin for bt_api, supporting direct Client Portal feeds and typed projections for stocks and futures.
 
@@ -16,11 +16,14 @@ Interactive Brokers Web API plugin for bt_api, supporting direct Client Portal f
 
 This package provides direct Interactive Brokers Client Portal REST/WebSocket request feeds and typed data containers for the [bt_api](https://github.com/cloudQuant/bt_api_py) framework. `PluginLoader` explicitly calls `register_plugin(registry)` to register the stock and futures feeds; importing the package alone does not mutate a registry.
 
+TLS certificate verification is enabled by default (`verify_ssl=True`). When connecting to a local Client Portal Gateway that uses a self-signed certificate, explicitly pass `verify_ssl=False` or set `IB_WEB_VERIFY_SSL=false`.
+
 ### Direct projections
 
-- Account balance projection preserves `AvailableFunds` when its value is zero and derives available funds from equity less initial margin when the field is absent.
-- Position projection normalizes Client Portal aliases and keeps signed size, absolute volume, and long/short direction.
-- Market projection maps Client Portal fields 84, 85, 86, 88, 31, and 87, including the contract ID from an `smd` topic.
+- Account balance projection preserves `AvailableFunds` when its value is zero, derives available funds from equity less initial margin when the field is absent, and resolves nested summary currencies.
+- Position projection normalizes Client Portal aliases, keeps signed size, absolute volume, and long/short direction, and omits mark-price fields when no market price is present.
+- Market projection maps Client Portal fields 84, 85, 86, 88, 31, 87, 7059, 70, 71, 7291, and `_updated`, strips quote status prefixes (`C`/`H`), and extracts the contract ID from an `smd` topic.
+- Historical bar, order, and trade containers accept both TWS-style and Client Portal native keys (`t`/`o`/`h`/`l`/`c`/`v`, `cOID`/`order_ref`, `B`/`S` execution sides).
 - Contract search and details include contract ID, tick size, local symbol, currency, and futures multiplier and expiry when IB returns those fields.
 
 These projections are available to direct feed consumers. They do not create a ServiceHost MarketHub stream or a complete `AccountObservation`. The legacy `IbWebGatewayAdapter` implementation and export have been removed. Managed live writes must use `ServiceExecutionSession` through service-v2 after the provider is integrated with that host.
@@ -90,11 +93,14 @@ MIT License - see [LICENSE](LICENSE) for details.
 
 本包为 [bt_api](https://github.com/cloudQuant/bt_api_py) 框架提供 Interactive Brokers Client Portal REST/WebSocket 直连 feed 和类型化数据容器。`PluginLoader` 会显式调用 `register_plugin(registry)` 注册股票和期货 feed；单独导入包不会修改注册表。
 
+默认启用 TLS 证书校验（`verify_ssl=True`）。连接使用自签名证书的本地 Client Portal Gateway 时，请显式传入 `verify_ssl=False` 或设置环境变量 `IB_WEB_VERIFY_SSL=false`。
+
 ### 直连投影
 
-- 账户余额投影在 `AvailableFunds` 为零时保留零值；字段缺失时，使用权益减初始保证金推导可用资金。
-- 持仓投影归一化 Client Portal 字段别名，并保留带符号 size、绝对值 volume 和多空方向。
-- 行情投影映射 Client Portal 字段 84、85、86、88、31 和 87，并可从 `smd` topic 解析合约 ID。
+- 账户余额投影在 `AvailableFunds` 为零时保留零值；字段缺失时使用权益减初始保证金推导可用资金，并支持从嵌套摘要结构解析币种。
+- 持仓投影归一化 Client Portal 字段别名，保留带符号 size、绝对值 volume 和多空方向，且在源数据未提供市价时不注入虚假零市价。
+- 行情投影映射 Client Portal 字段 84、85、86、88、31、87、7059、70、71、7291 与 `_updated`，自动剥离行情状态前缀（`C`/`H`），并可从 `smd` topic 解析合约 ID。
+- 历史 K 线、订单与成交容器同时兼容 TWS 风格字段与 Client Portal 原生字段（`t`/`o`/`h`/`l`/`c`/`v`、`cOID`/`order_ref`、`B`/`S` 成交方向）。
 - 合约搜索和详情可提供合约 ID、最小跳动、local symbol、币种，以及 IB 返回的期货乘数和到期日。
 
 这些投影供直连 feed 使用者调用，不会创建 ServiceHost MarketHub 行情流，也不是完整的 `AccountObservation`。旧 `IbWebGatewayAdapter` 实现和导出已移除。provider 完成宿主集成后，托管实盘写操作必须通过 service-v2 的 `ServiceExecutionSession`。
@@ -124,7 +130,7 @@ pip install -e .
 
 ### 在线文档
 
-| 资源 | 链接 |
+| 资源 | Link |
 |------|------|
 | 英文文档 | https://bt-api-ib-web.readthedocs.io/ |
 | 中文文档 | https://bt-api-ib-web.readthedocs.io/zh/latest/ |
