@@ -32,6 +32,7 @@ from bt_api_ib_web.exchange_data import (
 from bt_api_ib_web.runtime.browser_cookies import get_ibkr_cookies
 from bt_api_ib_web.runtime.mixins.contract_mixin import ContractMixin
 from bt_api_ib_web.runtime.mixins.market_data_mixin import MarketDataMixin
+from bt_api_ib_web.runtime.mixins.order_mixin import OrderMixin
 from bt_api_ib_web.runtime.mixins.session_mixin import SessionMixin
 from bt_api_ib_web.runtime.session import (
     build_ib_web_auth_config,
@@ -72,6 +73,7 @@ class IbWebRequestData(
     SessionMixin,
     ContractMixin,
     MarketDataMixin,
+    OrderMixin,
     Feed,
 ):
     """Direct IB Client Portal request feed built on bt_api_base.feeds.feed.Feed."""
@@ -685,27 +687,44 @@ class IbWebRequestData(
         client_order_id: str | None = None,
         extra_data: Any = None,
     ) -> dict[str, Any]:
-        conid = self._resolve_conid_param(symbol, extra_data)
-        side, ib_order_type = self._parse_order_type(order_type, extra_data=extra_data)
-        quantity = _coerce_positive_quantity(volume)
-        raw_tif = (
-            extra_data.get('tif', 'DAY')
-            if isinstance(extra_data, dict) and extra_data.get('tif') not in (None, '')
-            else 'DAY'
-        )
+        ext = extra_data if isinstance(extra_data, dict) else {}
+        conidex = _first_text(ext, 'conidex')
+        side, ib_order_type = self._parse_order_type(order_type, extra_data=ext)
+        raw_tif = ext.get('tif', 'DAY') if ext.get('tif') not in (None, '') else 'DAY'
         tif_str = str(raw_tif).strip()
         if not tif_str or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in tif_str):
             raise ValueError('Invalid tif')
         tif = self._params.tif_map.get(tif_str.lower(), tif_str.upper())
 
         order: dict[str, Any] = {
-            'conid': conid,
             'side': side,
             'orderType': ib_order_type,
-            'quantity': quantity,
             'tif': tif,
         }
-        aux_raw = extra_data.get('aux_price') if isinstance(extra_data, dict) else None
+        if conidex:
+            if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in conidex):
+                raise ValueError('Invalid conidex')
+            order['conidex'] = conidex
+        else:
+            order['conid'] = self._resolve_conid_param(symbol, ext)
+
+        cash_qty_raw = _first_present(ext, 'cashQty', 'cash_qty')
+        fx_qty_raw = _first_present(ext, 'fxQty', 'fx_qty')
+        if cash_qty_raw is not None:
+            order['cashQty'] = _coerce_positive_quantity(cash_qty_raw)
+            if volume not in (None, ''):
+                order['quantity'] = _coerce_positive_quantity(volume)
+        elif fx_qty_raw is not None:
+            order['fxQty'] = _coerce_positive_quantity(fx_qty_raw)
+            order['isCcyConv'] = bool(
+                ext.get('isCcyConv', ext.get('is_ccy_conv', True))
+            )
+            if volume not in (None, ''):
+                order['quantity'] = _coerce_positive_quantity(volume)
+        else:
+            order['quantity'] = _coerce_positive_quantity(volume)
+
+        aux_raw = _first_present(ext, 'aux_price', 'auxPrice')
         if ib_order_type == 'LMT':
             if price in (None, ''):
                 raise ValueError('Limit order requires price')
@@ -713,13 +732,13 @@ class IbWebRequestData(
         elif ib_order_type == 'STP_LMT':
             if price in (None, ''):
                 raise ValueError('Stop-limit order requires price')
-            if aux_raw in (None, ''):
+            if aux_raw is None:
                 raise ValueError('Stop-limit order requires extra_data["aux_price"]')
             order['price'] = _coerce_finite_price('price', price)
             order['auxPrice'] = _coerce_finite_price('aux_price', aux_raw)
         elif ib_order_type == 'STP':
             has_price = price not in (None, '')
-            has_aux = aux_raw not in (None, '')
+            has_aux = aux_raw is not None
             if not has_price and not has_aux:
                 raise ValueError('Stop order requires price or extra_data["aux_price"]')
             if has_price:
@@ -728,6 +747,24 @@ class IbWebRequestData(
                 parsed_aux = _coerce_finite_price('aux_price', aux_raw)
                 order['auxPrice'] = parsed_aux
                 order.setdefault('price', parsed_aux)
+        elif ib_order_type in {'TRAIL', 'TRAILLMT'}:
+            trail_amt = _first_present(ext, 'trailingAmt', 'trailing_amt')
+            if trail_amt is None:
+                raise ValueError(
+                    f'{ib_order_type} order requires extra_data["trailing_amt"]'
+                )
+            parsed_trail = _coerce_finite_price('trailing_amt', trail_amt)
+            if parsed_trail <= 0:
+                raise ValueError('trailing_amt must be positive')
+            trail_type = _first_text(ext, 'trailingType', 'trailing_type') or 'amt'
+            if trail_type not in {'%', 'amt'}:
+                raise ValueError('trailing_type must be "%" or "amt"')
+            order['trailingAmt'] = parsed_trail
+            order['trailingType'] = trail_type
+            if ib_order_type == 'TRAILLMT':
+                if price in (None, ''):
+                    raise ValueError('TRAILLMT order requires price')
+                order['price'] = _coerce_finite_price('price', price)
         elif ib_order_type != 'MKT' and price not in (None, ''):
             order['price'] = _coerce_finite_price('price', price)
 
@@ -736,6 +773,42 @@ class IbWebRequestData(
             if not coid or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in coid):
                 raise ValueError('Invalid client_order_id')
             order['cOID'] = coid
+
+        parent_id = _first_present(ext, 'parentId', 'parent_id')
+        if parent_id is not None:
+            order['parentId'] = validate_url_segment('parent_id', parent_id)
+        oca_group = _first_text(ext, 'ocaGroup', 'oca_group')
+        if oca_group:
+            order['ocaGroup'] = oca_group
+        for bool_src, dst_key in (
+            (('outsideRTH', 'outside_rth'), 'outsideRTH'),
+            (('useAdaptive', 'use_adaptive'), 'useAdaptive'),
+        ):
+            for key in bool_src:
+                if key in ext and ext[key] is not None:
+                    order[dst_key] = bool(ext[key])
+                    break
+        for text_src, dst_key in (
+            (('listingExchange', 'listing_exchange'), 'listingExchange'),
+            (('allocationMethod', 'allocation_method'), 'allocationMethod'),
+            (('referrer',), 'referrer'),
+            (('strategy',), 'strategy'),
+        ):
+            val = _first_text(ext, *text_src)
+            if val:
+                order[dst_key] = val
+        acct_sub = _first_present(ext, 'acctId', 'acct_id')
+        if acct_sub is not None:
+            order['acctId'] = validate_url_segment('acctId', acct_sub)
+        manual_time = _first_present(ext, 'manualOrderTime', 'manual_order_time')
+        if manual_time is not None:
+            parsed_manual = from_dict_get_int({'v': manual_time}, 'v')
+            if parsed_manual is None or parsed_manual <= 0:
+                raise ValueError('Invalid manualOrderTime')
+            order['manualOrderTime'] = parsed_manual
+        strat_params = ext.get('strategyParameters') or ext.get('strategy_parameters')
+        if isinstance(strat_params, dict) and strat_params:
+            order['strategyParameters'] = dict(strat_params)
         return order
 
     def make_order(
@@ -772,33 +845,8 @@ class IbWebRequestData(
     def make_orders(
         self, orders: list[dict[str, Any]], extra_data: Any = None, **kwargs: Any
     ) -> Any:
-        if not isinstance(orders, list) or not orders:
-            raise ValueError('orders must be a non-empty list')
         account_id = self._get_account_id(extra_data)
-        built_orders: list[dict[str, Any]] = []
-        base_extra = extra_data if isinstance(extra_data, dict) else None
-        for spec in orders:
-            if not isinstance(spec, dict):
-                raise ValueError('Each batch order item must be a dict')
-            spec_extra = spec.get('extra_data')
-            item_extra = update_extra_data(
-                base_extra, **(spec_extra if isinstance(spec_extra, dict) else {})
-            )
-            for opt_key in ('tif', 'aux_price', 'conid', 'side'):
-                if opt_key in spec and opt_key not in item_extra:
-                    item_extra[opt_key] = spec[opt_key]
-            built_orders.append(
-                self._build_order_payload(
-                    symbol=spec.get('symbol', spec.get('conid')),
-                    volume=spec.get('volume', spec.get('quantity')),
-                    price=spec.get('price'),
-                    order_type=str(
-                        spec.get('order_type', spec.get('orderType', 'buy-limit'))
-                    ),
-                    client_order_id=spec.get('client_order_id', spec.get('cOID')),
-                    extra_data=item_extra,
-                )
-            )
+        built_orders = self._build_batch_order_list(orders, extra_data=extra_data)
         auto_confirm = bool(
             extra_data.get('auto_confirm', True)
             if isinstance(extra_data, dict)
@@ -1019,6 +1067,11 @@ class IbWebRequestData(
             'stop_limit': 'STP_LMT',
             'stp_lmt': 'STP_LMT',
             'trail': 'TRAIL',
+            'trail_limit': 'TRAILLMT',
+            'traillmt': 'TRAILLMT',
+            'midprice': 'MIDPRICE',
+            'relative': 'REL',
+            'rel': 'REL',
             'moc': 'MOC',
             'loc': 'LOC',
         }
