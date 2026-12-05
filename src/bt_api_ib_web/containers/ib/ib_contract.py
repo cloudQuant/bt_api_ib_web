@@ -1,13 +1,22 @@
-"""Module-level docstring."""
+"""Contract descriptor with factory methods and IBKR REST payload normalization."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from bt_api_ib_web.containers.ib._base import (
+    _first_float,
+    _first_int,
+    _first_present,
+    _first_text,
+)
 
 
 @dataclass
 class IbContract:
     """Class IbContract"""
+
     symbol: Any = ''
     sec_type: Any = 'STK'
     exchange: Any = 'SMART'
@@ -32,11 +41,50 @@ class IbContract:
         if self.strike:
             parts.append(str(self.strike))
         if self.right:
-            parts.append(self.right)
+            parts.append(str(self.right))
         return ' '.join(str(part) for part in parts if part is not None)
 
     def __repr__(self) -> str:
         return f'IbContract({self})'
+
+    @classmethod
+    def from_api_payload(cls, payload: Mapping[str, Any]) -> IbContract:
+        """Construct an IbContract from an IBKR Web API contract/secdef dict."""
+        if not isinstance(payload, Mapping):
+            raise TypeError('payload must be a mapping')
+        con_id = _first_int(payload, 'con_id', 'conid', 'contract_id') or 0
+        symbol = _first_text(payload, 'symbol', 'ticker', 'underlyingSymbol')
+        sec_type = (
+            _first_text(payload, 'secType', 'sec_type', 'instrument_type', 'assetClass')
+            or 'STK'
+        ).upper()
+        exchange = _first_text(payload, 'exchange', 'listingExchange') or 'SMART'
+        currency = _first_text(payload, 'currency', 'Currency') or 'USD'
+        raw_exp = _first_present(
+            payload, 'maturityDate', 'lastTradingDay', 'last_trade_date', 'expiry'
+        )
+        last_trade_date = str(raw_exp).strip() if raw_exp not in (None, '') else ''
+        strike = _first_float(payload, 'strike') or 0.0
+        right = _first_text(payload, 'right')
+        raw_mult = _first_present(payload, 'multiplier', 'contractMultiplier')
+        multiplier = str(raw_mult).strip() if raw_mult not in (None, '') else ''
+        primary_exchange = _first_text(payload, 'primaryExchange', 'listingExchange')
+        local_symbol = _first_text(payload, 'local_symbol', 'localSymbol', 'contractDesc')
+        trading_class = _first_text(payload, 'tradingClass', 'trading_class')
+        return cls(
+            symbol=symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            con_id=con_id,
+            last_trade_date=last_trade_date,
+            strike=strike,
+            right=right,
+            multiplier=multiplier,
+            primary_exchange=primary_exchange,
+            local_symbol=local_symbol,
+            trading_class=trading_class,
+        )
 
     @classmethod
     def stock(

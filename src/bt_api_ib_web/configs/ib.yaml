@@ -92,6 +92,14 @@ market_data_fields:
   close: "7291"
   change: "82"
   change_pct: "83"
+  delta: "7308"
+  gamma: "7309"
+  theta: "7310"
+  vega: "7311"
+  implied_vol: "7283"
+  mark_price: "7635"
+  open_interest: "7638"
+  opt_volume: "7089"
 
 # 默认快照字段
 default_snapshot_fields:
