@@ -486,6 +486,25 @@ class IbWebRequestData(
             )
             if stock_conid is not None:
                 return stock_conid
+        if normalized_sec == 'CASH':
+            formatted = IbWebExchangeData('cash').get_symbol(requested)
+            fx_contract = _first_contract(self.search_contract(formatted, 'CASH'))
+            fx_conid = _coerce_positive_conid(
+                _first_present(fx_contract, 'conid', 'con_id', 'contract_id')
+            )
+            if fx_conid is not None:
+                return fx_conid
+            if '.' in formatted:
+                base_ccy = formatted.split('.', 1)[0]
+                pairs_payload = self._get(
+                    '/iserver/currency/pairs', params={'currency': base_ccy}
+                )
+                fx_pair = _first_currency_pair_contract(formatted, pairs_payload)
+                pair_conid = _coerce_positive_conid(
+                    _first_present(fx_pair, 'conid', 'con_id', 'contract_id')
+                )
+                if pair_conid is not None:
+                    return pair_conid
         contract = _first_contract(self.search_contract(requested, normalized_sec))
         return _coerce_positive_conid(
             _first_present(contract, 'conid', 'con_id', 'contract_id')
@@ -1183,6 +1202,22 @@ def _first_stock_contract(symbol: str, value: Any) -> dict[str, Any]:
             contract = _first_contract(entry.get('contracts', entry))
             if contract:
                 return contract
+    return {}
+
+
+def _first_currency_pair_contract(pair_symbol: str, value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    target = str(pair_symbol or '').strip().upper()
+    for rows in value.values():
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            cand = _first_text(row, 'symbol', 'ccyPair').upper()
+            if cand == target:
+                return row
     return {}
 
 

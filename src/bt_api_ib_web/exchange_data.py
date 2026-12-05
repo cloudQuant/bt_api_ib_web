@@ -154,6 +154,25 @@ class IbWebExchangeData(ExchangeData):
         return self.kline_periods.get(period, period)
 
     def get_symbol(self, symbol: str) -> str:
+        raw = str(symbol or '').strip()
+        if self.symbol_format == '{base}.{quote}' and raw:
+            for sep in ('/', '-', '_'):
+                if sep in raw:
+                    parts = [
+                        part.strip().upper()
+                        for part in raw.split(sep)
+                        if part.strip()
+                    ]
+                    if len(parts) == 2:
+                        return f'{parts[0]}.{parts[1]}'
+            if '.' in raw:
+                parts = [
+                    part.strip().upper()
+                    for part in raw.split('.')
+                    if part.strip()
+                ]
+                if len(parts) == 2:
+                    return f'{parts[0]}.{parts[1]}'
         return str(symbol)
 
     def get_snapshot_fields_str(self, fields: list[str] | None = None) -> str:
