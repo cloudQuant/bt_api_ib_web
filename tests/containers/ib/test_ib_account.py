@@ -215,3 +215,17 @@ class TestIbAccountData:
         assert projected["margin"] == projected["used_margin"] == 25000.0
         assert projected["buying_power"] == 300000.0
         assert projected["unrealized_pnl"] == -1250.0
+
+    def test_init_data_skips_null_aliases_and_extracts_nested_currency(self):
+        account = IbAccountData(
+            {
+                "NetLiquidation": None,
+                "netliquidation": {"amount": "88000.5", "currency": "EUR"},
+                "Currency": None,
+            }
+        )
+        account.init_data()
+
+        assert account.net_liquidation == 88000.5
+        assert account.currency == "EUR"
+        assert account.get_account_type() == "EUR"

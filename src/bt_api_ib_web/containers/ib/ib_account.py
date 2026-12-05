@@ -1,13 +1,18 @@
-"""Module-level docstring."""
+"""Typed account summary and balance projection container for IB Web."""
 from __future__ import annotations
 
 from typing import Any
 
-from bt_api_ib_web.containers.ib._base import _IbContainerBase, _to_float
+from bt_api_ib_web.containers.ib._base import (
+    _IbContainerBase,
+    _parse_finite_float,
+    _to_float,
+)
 
 
 class IbAccountData(_IbContainerBase):
-    """Class IbAccountData"""
+    """Account summary container supporting TWS and Client Portal summary wrappers."""
+
     def __init__(
         self,
         account_info: Any,
@@ -15,7 +20,7 @@ class IbAccountData(_IbContainerBase):
         asset_type: Any = 'STK',
         has_been_json_encoded: Any = False,
     ) -> None:
-        """__init__ method"""
+        """Initialize IB account container."""
         super().__init__(
             'account_info',
             account_info,
@@ -37,11 +42,12 @@ class IbAccountData(_IbContainerBase):
         self.currency: str | None = None
 
     def init_data(self) -> IbAccountData:
-        """init_data method"""
+        """Parse account summary fields idempotently while preserving explicit zeros."""
         if self._initialized:
             return self
         info = self.account_info if isinstance(self.account_info, dict) else {}
-        self.account_id = info.get('AccountID', info.get('account', ''))
+        raw_acct = _first_value(info, 'AccountID', 'account', 'accountId', 'acctId')
+        self.account_id = '' if raw_acct is None else str(raw_acct).strip()
         self.net_liquidation = _to_float(
             _first_value(
                 info, 'NetLiquidation', 'net_liquidation', 'netliquidation', 'value'
@@ -54,6 +60,7 @@ class IbAccountData(_IbContainerBase):
                 'total_cash_value',
                 'CashBalance',
                 'cashbalance',
+                'totalcashvalue',
                 'balance',
             )
         )
@@ -61,13 +68,26 @@ class IbAccountData(_IbContainerBase):
             _first_value(info, 'BuyingPower', 'buying_power', 'buyingpower')
         )
         self.gross_position_value = _to_float(
-            _first_value(info, 'GrossPositionValue', 'gross_position_value')
+            _first_value(
+                info,
+                'GrossPositionValue',
+                'gross_position_value',
+                'grosspositionvalue',
+            )
         )
         self.initial_margin = _to_float(
-            _first_value(info, 'InitMarginReq', 'initial_margin', 'init_margin')
+            _first_value(
+                info, 'InitMarginReq', 'initial_margin', 'init_margin', 'initmarginreq'
+            )
         )
         self.maintenance_margin = _to_float(
-            _first_value(info, 'MaintMarginReq', 'maintenance_margin', 'maint_margin')
+            _first_value(
+                info,
+                'MaintMarginReq',
+                'maintenance_margin',
+                'maint_margin',
+                'maintmarginreq',
+            )
         )
         self.available_funds = _to_float(
             _first_value(
@@ -80,48 +100,50 @@ class IbAccountData(_IbContainerBase):
         self.realized_pnl = _to_float(
             _first_value(info, 'RealizedPnL', 'realized_pnl', 'realizedpnl')
         )
-        self.currency = str(info.get('Currency', 'USD'))
+        self.currency = _resolve_currency(info)
         self._initialized = True
         return self
 
     def get_asset_type(self) -> str:
-        """get_asset_type method"""
+        """Return asset type."""
         return str(self.asset_type)
 
     def get_account_type(self) -> str:
-        """get_account_type method"""
+        """Return account base currency."""
         return str(self.currency or 'USD')
 
     def get_server_time(self) -> float:
-        """get_server_time method"""
+        """Return server timestamp (0.0 default)."""
         return 0.0
 
     def get_total_wallet_balance(self) -> float:
-        """get_total_wallet_balance method"""
-        return self.net_liquidation or 0.0
+        """Return net liquidation value."""
+        return self.net_liquidation if self.net_liquidation is not None else 0.0
 
     def get_margin(self) -> float:
-        """get_margin method"""
-        return (self.net_liquidation or 0.0) - (self.unrealized_pnl or 0.0)
+        """Return equity prior to unrealized PnL."""
+        net_liq = self.net_liquidation if self.net_liquidation is not None else 0.0
+        upnl = self.unrealized_pnl if self.unrealized_pnl is not None else 0.0
+        return net_liq - upnl
 
     def get_available_margin(self) -> float:
-        """get_available_margin method"""
-        return self.available_funds or 0.0
+        """Return available funds."""
+        return self.available_funds if self.available_funds is not None else 0.0
 
     def get_unrealized_profit(self) -> float:
-        """get_unrealized_profit method"""
-        return self.unrealized_pnl or 0.0
+        """Return unrealized PnL."""
+        return self.unrealized_pnl if self.unrealized_pnl is not None else 0.0
 
     def get_balances(self) -> list[IbAccountData]:
-        """get_balances method"""
+        """Return self wrapped as single balance item."""
         return [self]
 
     def get_positions(self) -> list[Any]:
-        """get_positions method"""
+        """Return positions list (empty on summary container)."""
         return []
 
     def get_all_data(self) -> dict[str, Any]:
-        """get_all_data method"""
+        """Return all normalized account attributes."""
         return {
             'exchange_name': self.exchange_name,
             'account_id': self.account_id,
@@ -193,9 +215,24 @@ class IbAccountData(_IbContainerBase):
 
 def _first_value(payload: dict[str, Any], *keys: str) -> Any:
     for key in keys:
-        if key in payload:
-            return payload[key]
+        if key not in payload:
+            continue
+        value = payload[key]
+        if value is not None and value != '':
+            return value
     return None
+
+
+def _resolve_currency(payload: dict[str, Any]) -> str:
+    direct = _first_value(payload, 'Currency', 'currency', 'baseCurrency')
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    for nested in payload.values():
+        if isinstance(nested, dict):
+            nested_ccy = _first_value(nested, 'currency', 'Currency')
+            if isinstance(nested_ccy, str) and nested_ccy.strip():
+                return nested_ccy.strip()
+    return 'USD'
 
 
 def _first_float(payload: dict[str, Any], keys: tuple[str, ...]) -> float | None:
@@ -209,15 +246,4 @@ def _first_float(payload: dict[str, Any], keys: tuple[str, ...]) -> float | None
 
 
 def _optional_float(value: Any) -> float | None:
-    if isinstance(value, dict):
-        for key in ('amount', 'value', 'balance', 'total'):
-            if key in value:
-                return _optional_float(value[key])
-    if value is None or value == '' or isinstance(value, bool):
-        return None
-    if isinstance(value, str):
-        value = value.strip().replace(',', '')
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+    return _parse_finite_float(value, allow_quote_prefix=False)

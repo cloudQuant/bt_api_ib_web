@@ -190,3 +190,19 @@ class TestIbPositionData:
         assert projected["gross_pnl"] == projected["unrealized_pnl"] == -25.0
         assert projected["realized_pnl"] == 10.0
         assert projected["asset_type"] == projected["sec_type"] == "FUT"
+
+    def test_position_projection_omits_market_price_when_absent_and_preserves_explicit_zero(self):
+        missing_mkt = IbPositionData({"symbol": "AAPL", "position": 5, "avgCost": 180.0})
+        projected_missing = missing_mkt.get_position_projection()
+
+        assert missing_mkt.get_mark_price() is None
+        assert "current_price" not in projected_missing
+        assert "latest_price" not in projected_missing
+        assert "market_value" not in projected_missing
+
+        explicit_zero = IbPositionData(
+            {"symbol": "OPT0", "position": 1, "avgCost": 1.0, "mktPrice": 0.0}
+        )
+        projected_zero = explicit_zero.get_position_projection()
+        assert explicit_zero.get_mark_price() == 0.0
+        assert projected_zero["current_price"] == 0.0
