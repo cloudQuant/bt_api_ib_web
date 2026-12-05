@@ -168,3 +168,5 @@ var/
 venv.bak/
 venv/
 wheels/
+ibkr_cookies.json
+**/ibkr_cookies*.json
