@@ -1,9 +1,13 @@
-"""Module-level docstring."""
+"""Session configuration and Client Portal authentication helpers."""
 from __future__ import annotations
 
+import contextlib
 import os
+import warnings
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 import urllib3
@@ -11,18 +15,39 @@ from dotenv import dotenv_values
 
 from bt_api_ib_web.runtime.browser_cookies import get_ibkr_cookies, save_cookies_to_file
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+@contextlib.contextmanager
+def _maybe_suppress_insecure_warning(verify_ssl: bool) -> Iterator[None]:
+    if verify_ssl:
+        yield
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', urllib3.exceptions.InsecureRequestWarning)
+        yield
+
+
+def _normalize_http_base_url(base_url: str) -> str:
+    value = str(base_url or '').strip().rstrip('/')
+    if not value:
+        value = 'https://localhost:5000'
+    parsed = urlparse(value)
+    if parsed.scheme.lower() not in {'http', 'https'} or not parsed.netloc:
+        raise ValueError(f'Invalid IB Web base_url: {base_url!r}')
+    return value
 
 
 def project_root() -> Path:
-    """project_root function"""
-    return Path(__file__).resolve().parents[3]
+    """Return repository root in editable checkouts or current working directory."""
+    candidate = Path(__file__).resolve().parents[3]
+    if (candidate / 'pyproject.toml').is_file():
+        return candidate
+    return Path.cwd()
 
 
 def resolve_local_path(
     path_value: str | Path, base_dir: str | Path | None = None
 ) -> Path:
-    """resolve_local_path function"""
+    """Resolve a path against base_dir (or project_root when relative)."""
     raw_path = Path(path_value).expanduser()
     if raw_path.is_absolute():
         return raw_path
@@ -31,7 +56,7 @@ def resolve_local_path(
 
 
 def to_relative_path(path_value: str | Path, base_dir: str | Path | None = None) -> str:
-    """to_relative_path function"""
+    """Convert path_value into a POSIX path relative to base_dir."""
     target = resolve_local_path(path_value, base_dir=base_dir)
     root = (
         Path(base_dir).expanduser().resolve() if base_dir else project_root().resolve()
@@ -45,7 +70,7 @@ def to_relative_path(path_value: str | Path, base_dir: str | Path | None = None)
 def normalize_cookie_source(
     cookie_source: str | None, base_dir: str | Path | None = None
 ) -> str:
-    """normalize_cookie_source function"""
+    """Normalize a cookie source specifier into canonical form."""
     value = str(cookie_source or '').strip()
     if not value or value in {'browser', 'env'} or (';' in value and '=' in value):
         return value
@@ -54,7 +79,7 @@ def normalize_cookie_source(
 
 
 def default_cookie_output(base_dir: str | Path | None = None) -> Path:
-    """default_cookie_output function"""
+    """Return default local cookie output file path."""
     return resolve_local_path(Path('configs') / 'ibkr_cookies.json', base_dir=base_dir)
 
 
@@ -63,13 +88,13 @@ def load_ib_web_settings(
     base_dir: str | Path | None = None,
     env_file: str | Path | None = None,
 ) -> dict[str, Any]:
-    """load_ib_web_settings function"""
+    """Load IB Web runtime settings with overrides > os.environ > .env precedence."""
     env_path = (
         resolve_local_path(env_file, base_dir=base_dir)
         if env_file
         else project_root() / '.env'
     )
-    env_values = dotenv_values(env_path)
+    env_values = dotenv_values(env_path) if env_path.is_file() else {}
     data = dict(overrides or {})
 
     def pick(name: str, default: Any = '') -> Any:
@@ -88,13 +113,22 @@ def load_ib_web_settings(
         value = pick(name, default)
         if isinstance(value, bool):
             return value
-        return str(value).strip().lower() in {'1', 'true', 'yes', 'on'}
+        lowered = str(value).strip().lower()
+        if lowered in {'1', 'true', 'yes', 'on'}:
+            return True
+        if lowered in {'0', 'false', 'no', 'off'}:
+            return False
+        return default
 
-    def pick_int(name: str, default: int) -> int:
+    def pick_positive_int(name: str, default: int) -> int:
+        raw = pick(name, default)
+        if isinstance(raw, bool):
+            return default
         try:
-            return int(pick(name, default))
+            parsed = int(raw)
         except (TypeError, ValueError):
             return default
+        return parsed if parsed > 0 else default
 
     resolved_base_dir = Path(base_dir).expanduser() if base_dir else project_root()
     cookie_output_value = str(
@@ -108,13 +142,14 @@ def load_ib_web_settings(
         if cookie_output_value
         else default_cookie_output(base_dir=resolved_base_dir)
     )
+    base_url = _normalize_http_base_url(
+        str(pick('base_url', pick('IB_WEB_BASE_URL', 'https://localhost:5000')))
+    )
     return {
-        'base_url': str(
-            pick('base_url', pick('IB_WEB_BASE_URL', 'https://localhost:5000'))
-        ).strip(),
+        'base_url': base_url,
         'account_id': str(pick('account_id', pick('IB_WEB_ACCOUNT_ID', ''))).strip(),
-        'verify_ssl': pick_bool('verify_ssl', pick_bool('IB_WEB_VERIFY_SSL', False)),
-        'timeout': pick_int('timeout', pick_int('IB_WEB_TIMEOUT', 10)),
+        'verify_ssl': pick_bool('verify_ssl', pick_bool('IB_WEB_VERIFY_SSL', True)),
+        'timeout': pick_positive_int('timeout', pick_positive_int('IB_WEB_TIMEOUT', 10)),
         'cookie_source': normalize_cookie_source(
             cookie_source_value, base_dir=resolved_base_dir
         ),
@@ -139,8 +174,8 @@ def load_ib_web_settings(
         'login_headless': pick_bool(
             'login_headless', pick_bool('IB_WEB_LOGIN_HEADLESS', False)
         ),
-        'login_timeout': pick_int(
-            'login_timeout', pick_int('IB_WEB_LOGIN_TIMEOUT', 180)
+        'login_timeout': pick_positive_int(
+            'login_timeout', pick_positive_int('IB_WEB_LOGIN_TIMEOUT', 180)
         ),
         'cookie_output': str(cookie_output_path),
         'cookie_output_relative': to_relative_path(
@@ -152,27 +187,29 @@ def load_ib_web_settings(
 
 
 def api_base_url(base_url: str) -> str:
-    """api_base_url function"""
-    value = str(base_url or '').rstrip('/')
+    """Ensure base_url ends with /v1/api without duplicate slashes."""
+    value = _normalize_http_base_url(base_url)
     if value.endswith('/v1/api'):
         return value
     return value + '/v1/api'
 
 
 def auth_status(
-    base_url: str, cookies: dict[str, str], verify_ssl: bool = False, timeout: int = 10
+    base_url: str, cookies: dict[str, str], verify_ssl: bool = True, timeout: int = 10
 ) -> requests.Response:
-    """auth_status function"""
-    return requests.post(
-        f'{api_base_url(base_url)}/iserver/auth/status',
-        cookies=cookies,
-        verify=verify_ssl,
-        timeout=timeout,
-    )
+    """Query Client Portal /iserver/auth/status without following redirects."""
+    with _maybe_suppress_insecure_warning(verify_ssl):
+        return requests.post(
+            f'{api_base_url(base_url)}/iserver/auth/status',
+            cookies=cookies,
+            verify=verify_ssl,
+            timeout=timeout,
+            allow_redirects=False,
+        )
 
 
 def auth_response_is_authenticated(response: requests.Response) -> bool:
-    """auth_response_is_authenticated function"""
+    """Return True when an auth_status response indicates an active session."""
     if response.status_code != 200:
         return False
     try:
@@ -185,39 +222,53 @@ def auth_response_is_authenticated(response: requests.Response) -> bool:
 
 
 def fetch_accounts(
-    base_url: str, cookies: dict[str, str], verify_ssl: bool = False, timeout: int = 10
+    base_url: str, cookies: dict[str, str], verify_ssl: bool = True, timeout: int = 10
 ) -> list[dict[str, Any]]:
-    """fetch_accounts function"""
-    response = requests.get(
-        f'{api_base_url(base_url)}/portfolio/accounts',
-        cookies=cookies,
-        verify=verify_ssl,
-        timeout=timeout,
-    )
-    if response.status_code != 200:
-        return []
-    payload = response.json()
-    return payload if isinstance(payload, list) else []
+    """Fetch /portfolio/accounts safely without following redirects."""
+    with _maybe_suppress_insecure_warning(verify_ssl):
+        response = requests.get(
+            f'{api_base_url(base_url)}/portfolio/accounts',
+            cookies=cookies,
+            verify=verify_ssl,
+            timeout=timeout,
+            allow_redirects=False,
+        )
+    try:
+        if response.status_code != 200:
+            return []
+        try:
+            payload = response.json()
+        except ValueError:
+            return []
+        if not isinstance(payload, list):
+            return []
+        return [item for item in payload if isinstance(item, dict)]
+    finally:
+        response.close()
 
 
 def pick_account_id(accounts: list[dict[str, Any]], login_mode: str) -> str:
-    """pick_account_id function"""
+    """Select paper (DU*) or first available account identifier."""
     if login_mode == 'paper':
         for account in accounts:
+            if not isinstance(account, dict):
+                continue
             for key in ('accountId', 'id', 'accountIdKey'):
-                value = str(account.get(key) or '')
+                value = str(account.get(key) or '').strip()
                 if value.upper().startswith('DU'):
                     return value
     for account in accounts:
+        if not isinstance(account, dict):
+            continue
         for key in ('accountId', 'id', 'accountIdKey'):
-            value = str(account.get(key) or '')
+            value = str(account.get(key) or '').strip()
             if value:
                 return value
     return ''
 
 
 def current_cookie_payload(settings: dict[str, Any]) -> dict[str, str]:
-    """current_cookie_payload function"""
+    """Load current cookies configured by settings."""
     source = str(settings.get('cookie_source') or '')
     if not source:
         return {}
@@ -232,19 +283,22 @@ def current_cookie_payload(settings: dict[str, Any]) -> dict[str, str]:
 def cookies_are_authenticated(
     settings: dict[str, Any], cookies: dict[str, str]
 ) -> bool:
-    """cookies_are_authenticated function"""
+    """Verify whether cookies represent an authenticated IB Web session."""
     if not cookies:
         return False
     try:
-            response = auth_status(
+        response = auth_status(
             str(settings.get('base_url') or 'https://localhost:5000'),
             cookies,
-            verify_ssl=bool(settings.get('verify_ssl', False)),
+            verify_ssl=bool(settings.get('verify_ssl', True)),
             timeout=int(settings.get('timeout', 10)),
         )
     except requests.RequestException:
         return False
-    return auth_response_is_authenticated(response)
+    try:
+        return auth_response_is_authenticated(response)
+    finally:
+        response.close()
 
 
 def ensure_authenticated_session(
@@ -252,7 +306,7 @@ def ensure_authenticated_session(
     base_dir: str | Path | None = None,
     env_file: str | Path | None = None,
 ) -> dict[str, Any]:
-    """ensure_authenticated_session function"""
+    """Validate an authenticated cookie session and persist cookies securely."""
     settings = load_ib_web_settings(
         overrides=overrides, base_dir=base_dir, env_file=env_file
     )
@@ -266,7 +320,7 @@ def ensure_authenticated_session(
         accounts = fetch_accounts(
             str(settings.get('base_url') or 'https://localhost:5000'),
             cookies,
-            verify_ssl=bool(settings.get('verify_ssl', False)),
+            verify_ssl=bool(settings.get('verify_ssl', True)),
             timeout=int(settings.get('timeout', 10)),
         )
         account_id = pick_account_id(
