@@ -8,24 +8,52 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import requests
-import urllib3
-from dotenv import dotenv_values
-
+import httpx
 from bt_api_base.auth_config import IbWebAuthConfig, _validate_url
 from bt_api_base.functions.utils import from_dict_get_bool, from_dict_get_int
+from dotenv import dotenv_values
 
 from bt_api_ib_web.runtime.browser_cookies import get_ibkr_cookies, save_cookies_to_file
 
 
 @contextlib.contextmanager
 def _maybe_suppress_insecure_warning(verify_ssl: bool) -> Iterator[None]:
-    if verify_ssl:
-        yield
-        return
+    del verify_ssl
     with warnings.catch_warnings():
-        warnings.simplefilter('ignore', urllib3.exceptions.InsecureRequestWarning)
         yield
+
+
+class _HttpxTransportShim:
+    """Thin httpx wrapper preserving single-call follow_redirects=False semantics."""
+
+    RequestException = httpx.HTTPError
+
+    @staticmethod
+    def post(
+        url: str,
+        *,
+        cookies: dict[str, str] | None = None,
+        verify: bool = True,
+        timeout: int | float = 10,
+        allow_redirects: bool = False,
+    ) -> httpx.Response:
+        with httpx.Client(verify=verify, timeout=timeout, follow_redirects=allow_redirects) as client:
+            return client.post(url, cookies=cookies)
+
+    @staticmethod
+    def get(
+        url: str,
+        *,
+        cookies: dict[str, str] | None = None,
+        verify: bool = True,
+        timeout: int | float = 10,
+        allow_redirects: bool = False,
+    ) -> httpx.Response:
+        with httpx.Client(verify=verify, timeout=timeout, follow_redirects=allow_redirects) as client:
+            return client.get(url, cookies=cookies)
+
+
+http_transport = _HttpxTransportShim()
 
 
 def _normalize_http_base_url(base_url: str) -> str:
@@ -214,10 +242,10 @@ def api_base_url(base_url: str) -> str:
 
 def auth_status(
     base_url: str, cookies: dict[str, str], verify_ssl: bool = True, timeout: int = 10
-) -> requests.Response:
+) -> httpx.Response:
     """Query Client Portal /iserver/auth/status without following redirects."""
     with _maybe_suppress_insecure_warning(verify_ssl):
-        return requests.post(
+        return http_transport.post(
             f'{api_base_url(base_url)}/iserver/auth/status',
             cookies=cookies,
             verify=verify_ssl,
@@ -226,7 +254,7 @@ def auth_status(
         )
 
 
-def auth_response_is_authenticated(response: requests.Response) -> bool:
+def auth_response_is_authenticated(response: httpx.Response) -> bool:
     """Return True when an auth_status response indicates an active session."""
     if response.status_code != 200:
         return False
@@ -245,7 +273,7 @@ def fetch_accounts(
 ) -> list[dict[str, Any]]:
     """Fetch /portfolio/accounts safely without following redirects."""
     with _maybe_suppress_insecure_warning(verify_ssl):
-        response = requests.get(
+        response = http_transport.get(
             f'{api_base_url(base_url)}/portfolio/accounts',
             cookies=cookies,
             verify=verify_ssl,
@@ -313,7 +341,7 @@ def cookies_are_authenticated(
             verify_ssl=bool(settings.get('verify_ssl', True)),
             timeout=int(settings.get('timeout', 10)),
         )
-    except requests.RequestException:
+    except http_transport.RequestException:
         return False
     try:
         return auth_response_is_authenticated(response)
@@ -362,3 +390,23 @@ def ensure_authenticated_session(
         'status_code': 200,
         'used_login': False,
     }
+
+
+def tickle_session(
+    base_url: str, cookies: dict[str, str], verify_ssl: bool = True, timeout: int = 10
+) -> bool:
+    """Keep Client Portal session alive via POST /v1/api/tickle."""
+    try:
+        resp = http_transport.post(
+            f'{api_base_url(base_url)}/tickle',
+            cookies=cookies,
+            verify=verify_ssl,
+            timeout=timeout,
+            allow_redirects=False,
+        )
+    except http_transport.RequestException:
+        return False
+    try:
+        return resp.status_code == 200
+    finally:
+        resp.close()

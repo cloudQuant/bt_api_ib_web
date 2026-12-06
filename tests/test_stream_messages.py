@@ -6,11 +6,8 @@ import queue
 from typing import Any
 
 import pytest
+from bt_api_base.contracts.ports import MarketStreamPort
 
-from bt_api_base.feeds.base_stream import (
-    BaseDataStream as CoreBaseDataStream,
-    ConnectionState as CoreConnectionState,
-)
 from bt_api_ib_web.runtime.base_stream import BaseDataStream, ConnectionState
 from bt_api_ib_web.runtime.stream import IbWebAccountStream, IbWebDataStream
 
@@ -27,17 +24,17 @@ class _StubSocket:
         self.closed = True
 
 
-def test_base_stream_reexports_canonical_bt_api_base_classes() -> None:
-    assert BaseDataStream is CoreBaseDataStream
-    assert ConnectionState is CoreConnectionState
-    assert issubclass(IbWebDataStream, CoreBaseDataStream)
-    assert issubclass(IbWebAccountStream, CoreBaseDataStream)
+def test_base_stream_implements_l0_market_stream_port() -> None:
+    assert issubclass(IbWebDataStream, BaseDataStream)
+    assert issubclass(IbWebAccountStream, BaseDataStream)
+    assert isinstance(IbWebDataStream(), MarketStreamPort)
+    assert isinstance(IbWebAccountStream(), MarketStreamPort)
 
 
 def test_stream_defaults_and_batch_array_dispatch() -> None:
     q: queue.Queue[dict[str, Any]] = queue.Queue()
     stream = IbWebDataStream(data_queue=q, heartbeat_interval=60)
-    assert isinstance(stream, CoreBaseDataStream)
+    assert isinstance(stream, MarketStreamPort)
     assert stream.verify_ssl is True
     assert stream._build_ws_url().endswith('/v1/api/ws')
 

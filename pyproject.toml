@@ -9,13 +9,16 @@ description = "Interactive Brokers Web API plugin for bt_api"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "bt_api_base>=0.15,<1.0",
+    "bt_api_base>=0.16.0.dev0,<2.0.0",
     "pydantic>=2",
     "PyYAML>=6",
     "python-dotenv>=1",
-    "requests>=2.31",
+    "httpx>=0.27",
     "websocket-client>=1.7",
 ]
+
+[project.entry-points."bt_api.providers"]
+ib_web = "bt_api_ib_web.manifest:build_manifest"
 
 [project.entry-points."bt_api.plugins"]
 ib_web = "bt_api_ib_web.plugin:register_plugin"
@@ -42,7 +45,7 @@ IB_WEB___CASH = "bt_api_base.order_quantity_units:validate_generic_order_quantit
 where = ["src"]
 
 [tool.setuptools.package-data]
-bt_api_ib_web = ["configs/*.yaml"]
+bt_api_ib_web = ["py.typed", "configs/*.yaml"]
 
 [tool.ruff]
 src = ["src"]

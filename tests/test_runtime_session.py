@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import urllib3
 
 import bt_api_ib_web.runtime.session as session_mod
 
@@ -95,7 +94,7 @@ def test_session_module_does_not_globally_disable_insecure_request_warnings() ->
         warnings.simplefilter('default')
         warnings.warn(
             'test insecure warning',
-            urllib3.exceptions.InsecureRequestWarning,
+            UserWarning,
             stacklevel=1,
         )
     assert len(caught) == 1
@@ -122,8 +121,8 @@ def test_auth_and_fetch_accounts_disable_redirects_close_responses_and_handle_no
         calls.append(('GET', url, kwargs))
         return get_queue.pop(0)
 
-    monkeypatch.setattr(session_mod.requests, 'post', fake_post)
-    monkeypatch.setattr(session_mod.requests, 'get', fake_get)
+    monkeypatch.setattr(session_mod.http_transport, 'post', fake_post)
+    monkeypatch.setattr(session_mod.http_transport, 'get', fake_get)
 
     ok = session_mod.cookies_are_authenticated(
         {'base_url': 'https://localhost:5000/', 'verify_ssl': True, 'timeout': 8},

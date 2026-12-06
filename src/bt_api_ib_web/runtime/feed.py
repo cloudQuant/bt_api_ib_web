@@ -14,7 +14,7 @@ from bt_api_base.feeds.connection_mixin import FeedConnectionState
 from bt_api_base.feeds.feed import Feed
 from bt_api_base.feeds.http_client import HttpClient
 from bt_api_base.feeds.transport_safety import sanitize_text
-from bt_api_base.functions.utils import from_dict_get_int, update_extra_data
+from bt_api_base.functions.utils import from_dict_get_int
 from bt_api_base.logging_factory import get_logger
 from bt_api_base.rate_limiter import RateLimiter
 

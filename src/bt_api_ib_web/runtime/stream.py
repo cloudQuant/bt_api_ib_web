@@ -8,12 +8,12 @@ from abc import abstractmethod
 from typing import Any
 from urllib.parse import urlparse
 
-from bt_api_base.feeds.base_stream import BaseDataStream, ConnectionState
 from bt_api_base.feeds.http_client import HttpClient
 from bt_api_base.feeds.transport_safety import sanitize_text
 from bt_api_base.logging_factory import get_logger
 
 from bt_api_ib_web.exchange_data import validate_url_segment
+from bt_api_ib_web.runtime.base_stream import BaseDataStream, ConnectionState
 from bt_api_ib_web.runtime.feed import (
     _coerce_positive_conid,
     _validate_bearer_token,

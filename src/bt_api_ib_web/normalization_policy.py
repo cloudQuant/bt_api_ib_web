@@ -5,7 +5,9 @@ from bt_api_base.order_provenance_fields import (
     NEUTRAL_ORDER_SOURCE_FIELDS,
     PROVIDER_SCOPED_ORDER_PROVENANCE_SCHEMAS,
 )
-from bt_api_base.provider_order_source_aliases import build_provider_order_source_aliases
+from bt_api_base.provider_order_source_aliases import (
+    build_provider_order_source_aliases,
+)
 
 
 class ProviderNormalizationPolicy(LegacyOrderProvenancePolicy):
