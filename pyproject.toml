@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bt_api_ib_web"
-version = "2.0.0"
+version = "3.0.0"
 description = "Interactive Brokers Web API plugin for bt_api"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "bt_api_base>=0.16.0.dev0,<2.0.0",
+    "bt_api_base>=1.0.0,<2.0.0",
     "pydantic>=2",
     "PyYAML>=6",
     "python-dotenv>=1",
@@ -19,27 +19,6 @@ dependencies = [
 
 [project.entry-points."bt_api.providers"]
 ib_web = "bt_api_ib_web.manifest:build_manifest"
-
-[project.entry-points."bt_api.plugins"]
-ib_web = "bt_api_ib_web.plugin:register_plugin"
-
-[project.entry-points."bt_api.order_identity_projections"]
-IB_WEB___STK = "bt_api_base.order_identity_projection:project_legacy_order_identity"
-IB_WEB___FUT = "bt_api_base.order_identity_projection:project_legacy_order_identity"
-IB_WEB___OPT = "bt_api_base.order_identity_projection:project_legacy_order_identity"
-IB_WEB___CASH = "bt_api_base.order_identity_projection:project_legacy_order_identity"
-
-[project.entry-points."bt_api.order_request_projections"]
-IB_WEB___STK = "bt_api_base.order_request_projection:legacy_order_request_projection"
-IB_WEB___FUT = "bt_api_base.order_request_projection:legacy_order_request_projection"
-IB_WEB___OPT = "bt_api_base.order_request_projection:legacy_order_request_projection"
-IB_WEB___CASH = "bt_api_base.order_request_projection:legacy_order_request_projection"
-
-[project.entry-points."bt_api.order_quantity_unit_validators"]
-IB_WEB___STK = "bt_api_base.order_quantity_units:validate_generic_order_quantity_units"
-IB_WEB___FUT = "bt_api_base.order_quantity_units:validate_generic_order_quantity_units"
-IB_WEB___OPT = "bt_api_base.order_quantity_units:validate_generic_order_quantity_units"
-IB_WEB___CASH = "bt_api_base.order_quantity_units:validate_generic_order_quantity_units"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -67,36 +46,6 @@ ignore = [
 
 [tool.ruff.format]
 quote-style = 'single'
-
-[project.entry-points."bt_api.fee_projections"]
-IB_WEB___STK = "bt_api_base.fee_projection:legacy_fee_projection"
-IB_WEB___FUT = "bt_api_base.fee_projection:legacy_fee_projection"
-IB_WEB___OPT = "bt_api_base.fee_projection:legacy_fee_projection"
-IB_WEB___CASH = "bt_api_base.fee_projection:legacy_fee_projection"
-
-[project.entry-points."bt_api.order_side_projections"]
-IB_WEB___STK = "bt_api_base.order_side_projection:legacy_order_side_candidates"
-IB_WEB___FUT = "bt_api_base.order_side_projection:legacy_order_side_candidates"
-IB_WEB___OPT = "bt_api_base.order_side_projection:legacy_order_side_candidates"
-IB_WEB___CASH = "bt_api_base.order_side_projection:legacy_order_side_candidates"
-
-[project.entry-points."bt_api.normalization_policies"]
-IB_WEB___STK = "bt_api_ib_web.normalization_policy:normalization_policy"
-IB_WEB___FUT = "bt_api_ib_web.normalization_policy:normalization_policy"
-IB_WEB___OPT = "bt_api_ib_web.normalization_policy:normalization_policy"
-IB_WEB___CASH = "bt_api_ib_web.normalization_policy:normalization_policy"
-
-[project.entry-points."bt_api.execution_configuration_policies"]
-IB_WEB___STK = "bt_api_base.execution_configuration_policy:legacy_execution_configuration_policy"
-IB_WEB___FUT = "bt_api_base.execution_configuration_policy:legacy_execution_configuration_policy"
-IB_WEB___OPT = "bt_api_base.execution_configuration_policy:legacy_execution_configuration_policy"
-IB_WEB___CASH = "bt_api_base.execution_configuration_policy:legacy_execution_configuration_policy"
-
-[project.entry-points."bt_api.execution_ledger_identity_policies"]
-IB_WEB = "bt_api_base.execution_ledger_identity_policy:legacy_ledger_policy"
-
-[project.entry-points."bt_api.account_risk_source_policies"]
-IB_WEB = "bt_api_base.account_risk_source_policy:legacy_account_risk_source_policy"
 
 [tool.pytest.ini_options]
 markers = [

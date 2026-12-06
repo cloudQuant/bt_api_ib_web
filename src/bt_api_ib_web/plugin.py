@@ -41,7 +41,7 @@ def register_plugin(registry: type[ExchangeRegistry]) -> PluginInfo:
     return PluginInfo(
         name='bt_api_ib_web',
         version=__version__,
-        core_requires='>=0.15,<1.0',
+        core_requires=">=1.0.0,<2.0.0",
         supported_exchanges=('IB_WEB___STK', 'IB_WEB___FUT', 'IB_WEB___OPT', 'IB_WEB___CASH'),
         supported_asset_types=('STK', 'FUT', 'OPT', 'CASH'),
     )
