@@ -1,4 +1,4 @@
-"""Single VenuePluginManifest entry point for bt_api_ib_web (I16-P06)."""
+"""Single VenuePluginManifest entry point for bt_api_ib_web (I16-P06 / I22)."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ def build_manifest() -> VenuePluginManifest:
             feed_ref=f'bt_api_ib_web.runtime.feed:{feed_cls}',
             exchange_data_ref=f'bt_api_ib_web.exchange_data:{exch_cls}',
             normalization_spec_ref='bt_api_ib_web.normalization_policy:normalization_policy',
+            route_driver_ref='bt_api_ib_web.live_route_driver:create_ib_web_live_route_driver',
             amend_semantics='amend_atomic',
             capabilities=_COMMON_CAPS,
             typed_ports={MarketStreamPort: 'bt_api_ib_web.runtime.stream:IbWebDataStream'},
