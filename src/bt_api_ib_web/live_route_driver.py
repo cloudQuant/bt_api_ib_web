@@ -56,6 +56,16 @@ from bt_api_base.contracts.write_safety import (
 __all__ = ['IbWebLiveRouteDriver', 'create_ib_web_live_route_driver']
 
 _logger = logging.getLogger('bt_api_ib_web.live_route_driver')
+_ACTIVE_ORDER_STATUSES = frozenset(
+    {
+        OrderLifecycleStatus.SUBMITTED,
+        OrderLifecycleStatus.OPEN,
+        OrderLifecycleStatus.PARTIALLY_FILLED,
+    }
+)
+_MAX_RETAINED_ORDERS = 2048
+_MAX_RETAINED_FILLS = 2048
+_PRUNE_CHUNK = 256
 
 _DEFAULT_IB_STK_SPECS: Mapping[str, dict[str, str]] = {
     'SPY': {
@@ -336,7 +346,11 @@ class IbWebLiveRouteDriver:
         self._books: dict[str, OrderBookSnapshot] = {}
         self._bars_cache: dict[tuple[str, str], tuple[float, tuple[BarSnapshot, ...]]] = {}
         self._orders_by_id: dict[str, OrderSnapshot] = {}
+        self._open_orders_by_id: dict[str, OrderSnapshot] = {}
+        self._order_id_by_coid: dict[str, str] = {}
         self._fills: list[FillSnapshot] = []
+        self._total_orders_count: int = 0
+        self._total_fills_count: int = 0
         self._positions_ledger: dict[tuple[str, str, str], dict[str, Decimal]] = {}
 
         self._subscribed: set[str] = set()
@@ -606,24 +620,70 @@ class IbWebLiveRouteDriver:
         for scope, ev_payload in matched_events:
             self._emit_event(strategy_scope=scope, payload=ev_payload, allow_coalesce=False)
 
+    def _record_order_locked(self, snap: OrderSnapshot) -> None:
+        is_new = snap.order_id not in self._orders_by_id
+        self._orders_by_id[snap.order_id] = snap
+        if is_new:
+            self._total_orders_count += 1
+        if snap.client_order_id:
+            self._order_id_by_coid[snap.client_order_id] = snap.order_id
+        if snap.status in _ACTIVE_ORDER_STATUSES:
+            self._open_orders_by_id[snap.order_id] = snap
+        else:
+            self._open_orders_by_id.pop(snap.order_id, None)
+        if len(self._orders_by_id) > _MAX_RETAINED_ORDERS + _PRUNE_CHUNK:
+            target_drop = len(self._orders_by_id) - _MAX_RETAINED_ORDERS
+            dropped = 0
+            for oid, cand in list(self._orders_by_id.items()):
+                if oid in self._open_orders_by_id:
+                    continue
+                del self._orders_by_id[oid]
+                if cand.client_order_id and self._order_id_by_coid.get(cand.client_order_id) == oid:
+                    self._order_id_by_coid.pop(cand.client_order_id, None)
+                dropped += 1
+                if dropped >= target_drop:
+                    break
+
+    def _record_fill_locked(self, fill_snap: FillSnapshot) -> None:
+        self._fills.append(fill_snap)
+        self._total_fills_count += 1
+        if len(self._fills) > _MAX_RETAINED_FILLS + _PRUNE_CHUNK:
+            del self._fills[:-_MAX_RETAINED_FILLS]
+
+    def _lookup_order_locked(
+        self,
+        *,
+        order_id: str | None = None,
+        client_order_id: str | None = None,
+    ) -> OrderSnapshot | None:
+        if order_id and order_id in self._orders_by_id:
+            return self._orders_by_id[order_id]
+        if client_order_id:
+            mapped_oid = self._order_id_by_coid.get(client_order_id)
+            if mapped_oid and mapped_oid in self._orders_by_id:
+                return self._orders_by_id[mapped_oid]
+            for cand in self._orders_by_id.values():
+                if cand.client_order_id == client_order_id:
+                    return cand
+        return None
+
     def _match_resting_paper_orders_locked(
         self, canon: str, ticker: TickerSnapshot
     ) -> list[tuple[str | None, object]]:
         events: list[tuple[str | None, object]] = []
+        if not self._open_orders_by_id:
+            return events
         last_px = ticker.last_price
         if last_px is None or last_px <= 0:
             return events
         bid_px = ticker.bid_price or last_px
         ask_px = ticker.ask_price or last_px
 
-        for oid, order in list(self._orders_by_id.items()):
+        for order in list(self._open_orders_by_id.values()):
             if order.symbol != canon:
                 continue
-            if order.status not in {
-                OrderLifecycleStatus.SUBMITTED,
-                OrderLifecycleStatus.OPEN,
-                OrderLifecycleStatus.PARTIALLY_FILLED,
-            }:
+            if order.status not in _ACTIVE_ORDER_STATUSES:
+                self._open_orders_by_id.pop(order.order_id, None)
                 continue
             if order.price is None or order.price <= 0:
                 fill_px = ask_px if order.side == OrderSide.BUY else bid_px
@@ -647,7 +707,7 @@ class IbWebLiveRouteDriver:
                 is_maker=is_maker,
                 now_utc=ticker.observed_at_utc,
             )
-            self._orders_by_id[oid] = filled_order
+            self._record_order_locked(filled_order)
             events.append((filled_order.strategy_id, filled_order))
             events.append((fill_snap.strategy_id, fill_snap))
         return events
@@ -753,7 +813,7 @@ class IbWebLiveRouteDriver:
                 'offset': order.position_effect.value.lower(),
             },
         )
-        self._fills.append(fill_snap)
+        self._record_fill_locked(fill_snap)
         self._state_seq += 1
         return updated_order, fill_snap
 
@@ -882,7 +942,10 @@ class IbWebLiveRouteDriver:
 
         if operation == 'amend_order' and isinstance(request, AmendOrderRequest):
             with self._lock:
-                target = self._orders_by_id.get(request.order_id or '')
+                target = self._lookup_order_locked(
+                    order_id=request.order_id,
+                    client_order_id=request.client_order_id,
+                )
                 if target is None:
                     return WriteOutcome(
                         status=WriteStatus.DEFINITE_REJECT,
@@ -911,7 +974,7 @@ class IbWebLiveRouteDriver:
                     updated_at_utc=now_utc,
                     venue_extensions=dict(target.venue_extensions),
                 )
-                self._orders_by_id[amended.order_id] = amended
+                self._record_order_locked(amended)
                 self._state_seq += 1
             return WriteOutcome(
                 status=WriteStatus.SENT,
@@ -1014,7 +1077,7 @@ class IbWebLiveRouteDriver:
                 )
             else:
                 final_order = base_order
-            self._orders_by_id[oid] = final_order
+            self._record_order_locked(final_order)
             self._state_seq += 1
 
         if fill_snap is not None:
@@ -1041,14 +1104,10 @@ class IbWebLiveRouteDriver:
         now_utc: datetime,
     ) -> WriteOutcome:
         with self._lock:
-            target: OrderSnapshot | None = None
-            if request.order_id and request.order_id in self._orders_by_id:
-                target = self._orders_by_id[request.order_id]
-            elif request.client_order_id:
-                for cand in self._orders_by_id.values():
-                    if cand.client_order_id == request.client_order_id:
-                        target = cand
-                        break
+            target = self._lookup_order_locked(
+                order_id=request.order_id,
+                client_order_id=request.client_order_id,
+            )
             if target is None:
                 return WriteOutcome(
                     status=WriteStatus.DEFINITE_REJECT,
@@ -1057,6 +1116,18 @@ class IbWebLiveRouteDriver:
                     native_identity=native_id,
                     error_code='ORDER_NOT_FOUND',
                     error_message='Target IB order not found for cancel',
+                )
+            if target.status in {
+                OrderLifecycleStatus.FILLED,
+                OrderLifecycleStatus.CANCELED,
+                OrderLifecycleStatus.REJECTED,
+            }:
+                return WriteOutcome(
+                    status=WriteStatus.SENT,
+                    intent_id=grant.intent_id,
+                    route=self.descriptor.route_key,
+                    native_identity=native_id,
+                    order=target,
                 )
             canceled = OrderSnapshot(
                 route=target.route,
@@ -1077,7 +1148,7 @@ class IbWebLiveRouteDriver:
                 updated_at_utc=now_utc,
                 venue_extensions=dict(target.venue_extensions),
             )
-            self._orders_by_id[canceled.order_id] = canceled
+            self._record_order_locked(canceled)
             self._state_seq += 1
         return WriteOutcome(
             status=WriteStatus.SENT,
@@ -1402,14 +1473,8 @@ class IbWebLiveRouteDriver:
         with self._lock:
             return tuple(
                 o
-                for o in self._orders_by_id.values()
-                if o.account_id == account_id
-                and o.status
-                in {
-                    OrderLifecycleStatus.SUBMITTED,
-                    OrderLifecycleStatus.OPEN,
-                    OrderLifecycleStatus.PARTIALLY_FILLED,
-                }
+                for o in self._open_orders_by_id.values()
+                if o.account_id == account_id and o.status in _ACTIVE_ORDER_STATUSES
             )
 
     def fetch_fills(
@@ -1432,13 +1497,12 @@ class IbWebLiveRouteDriver:
     ) -> OrderSnapshot | None:
         canon = self.canonical_symbol(symbol)
         with self._lock:
-            for order in self._orders_by_id.values():
-                if order.account_id != account_id or order.symbol != canon:
-                    continue
-                if order_id is not None and order.order_id == order_id:
-                    return order
-                if client_order_id is not None and order.client_order_id == client_order_id:
-                    return order
+            cand = self._lookup_order_locked(
+                order_id=order_id,
+                client_order_id=client_order_id,
+            )
+            if cand is not None and cand.account_id == account_id and cand.symbol == canon:
+                return cand
         return None
 
     def export_hot_state(self, *, extra_symbols: Sequence[str] = ()) -> dict[str, Any]:
@@ -1446,8 +1510,8 @@ class IbWebLiveRouteDriver:
         pub_sp = self._pub_specs
         with self._lock:
             sub_syms = tuple(sorted(self._subscribed))
-            total_orders = len(self._orders_by_id)
-            total_fills = len(self._fills)
+            total_orders = self._total_orders_count
+            total_fills = self._total_fills_count
             open_ords = [
                 {
                     'route': o.route,
@@ -1464,13 +1528,7 @@ class IbWebLiveRouteDriver:
                     'strategy_id': o.strategy_id,
                     'venue_extensions': dict(o.venue_extensions),
                 }
-                for o in self._orders_by_id.values()
-                if o.status
-                in {
-                    OrderLifecycleStatus.SUBMITTED,
-                    OrderLifecycleStatus.OPEN,
-                    OrderLifecycleStatus.PARTIALLY_FILLED,
-                }
+                for o in self._open_orders_by_id.values()
             ]
             recent_fills = [
                 {
