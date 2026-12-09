@@ -52,6 +52,12 @@ from bt_api_base.contracts.write_safety import (
     WriteOutcome,
     WriteStatus,
 )
+from bt_api_base.persistence import (
+    MarketBarStore,
+    PaperLedgerStore,
+    get_shared_market_bar_store,
+    get_shared_paper_ledger_store,
+)
 
 __all__ = ['IbWebLiveRouteDriver', 'create_ib_web_live_route_driver']
 
@@ -352,6 +358,15 @@ class IbWebLiveRouteDriver:
         self._total_orders_count: int = 0
         self._total_fills_count: int = 0
         self._positions_ledger: dict[tuple[str, str, str], dict[str, Decimal]] = {}
+        self._bars_fetch_locks: dict[tuple[str, str], threading.Lock] = {}
+        bar_store_path = self._options.get('bar_store_path', '').strip()
+        self._bar_store: MarketBarStore | None = (
+            get_shared_market_bar_store(bar_store_path) if bar_store_path else None
+        )
+        paper_ledger_path = self._options.get('paper_ledger_path', '').strip()
+        self._paper_ledger: PaperLedgerStore | None = (
+            get_shared_paper_ledger_store(paper_ledger_path) if paper_ledger_path else None
+        )
 
         self._subscribed: set[str] = set()
         self._last_tick_utc_by_symbol: dict[str, datetime] = {}
@@ -364,6 +379,7 @@ class IbWebLiveRouteDriver:
         self._sim_step: int = 0
 
         self._seed_default_specs()
+        self._load_persisted_paper_state()
 
         initial_symbols = [
             self.canonical_symbol(s)
@@ -617,8 +633,61 @@ class IbWebLiveRouteDriver:
             matched_events = self._match_resting_paper_orders_locked(canon, normalized)
 
         self._emit_event(strategy_scope=None, payload=normalized, allow_coalesce=True)
+        if self._bar_store is not None:
+            with contextlib.suppress(Exception):
+                self._bar_store.ingest_ticker(normalized)
         for scope, ev_payload in matched_events:
             self._emit_event(strategy_scope=scope, payload=ev_payload, allow_coalesce=False)
+
+    def _load_persisted_paper_state(self) -> None:
+        if self._paper_ledger is None or self._active_backend != 'local_paper':
+            return
+        with contextlib.suppress(Exception):
+            loaded = self._paper_ledger.load_paper_state(
+                route=self.descriptor.route_key,
+                account_id=self._account_id,
+            )
+            if not loaded:
+                return
+            with self._lock:
+                self._cash_balance = _dec(loaded.get('cash_balance'), str(self._initial_equity))
+                self._realized_pnl = _dec(loaded.get('realized_pnl'), '0')
+                self._commission_paid = _dec(loaded.get('commission_paid'), '0')
+                self._seq = max(self._seq, int(loaded.get('order_seq') or 0))
+                self._total_orders_count = max(self._total_orders_count, int(loaded.get('order_seq') or 0))
+                self._total_fills_count = max(self._total_fills_count, int(loaded.get('fill_seq') or 0))
+                for (scope, sym, pside), entry in (loaded.get('positions_ledger') or {}).items():
+                    qty = _dec(entry.get('qty'), '0')
+                    if qty > 0:
+                        self._positions_ledger[(scope, sym, pside)] = {
+                            'qty': qty,
+                            'cost': _dec(entry.get('cost'), '0'),
+                        }
+                for oid, snap in (loaded.get('open_orders') or {}).items():
+                    self._orders_by_id[oid] = snap
+                    if snap.client_order_id:
+                        self._order_id_by_coid[snap.client_order_id] = oid
+                    if snap.status in _ACTIVE_ORDER_STATUSES:
+                        self._open_orders_by_id[oid] = snap
+                self._state_seq += 1
+
+    def _persist_paper_state_locked(self) -> None:
+        if self._paper_ledger is None or self._active_backend != 'local_paper':
+            return
+        with contextlib.suppress(Exception):
+            self._paper_ledger.save_paper_state(
+                route=self.descriptor.route_key,
+                account_id=self._account_id,
+                currency='USD',
+                initial_cash=self._initial_equity,
+                cash_balance=self._cash_balance,
+                realized_pnl=self._realized_pnl,
+                commission_paid=self._commission_paid,
+                order_seq=max(self._seq, self._total_orders_count),
+                fill_seq=self._total_fills_count,
+                positions_ledger=self._positions_ledger,
+                open_orders=self._open_orders_by_id,
+            )
 
     def _record_order_locked(self, snap: OrderSnapshot) -> None:
         is_new = snap.order_id not in self._orders_by_id
@@ -643,6 +712,7 @@ class IbWebLiveRouteDriver:
                 dropped += 1
                 if dropped >= target_drop:
                     break
+        self._persist_paper_state_locked()
 
     def _record_fill_locked(self, fill_snap: FillSnapshot) -> None:
         self._fills.append(fill_snap)
@@ -1241,6 +1311,33 @@ class IbWebLiveRouteDriver:
             observed_at_utc=datetime.now(UTC),
         )
 
+    def _get_bars_lock_for(self, canon: str, tf_key: str) -> threading.Lock:
+        with self._lock:
+            lk = self._bars_fetch_locks.get((canon, tf_key))
+            if lk is None:
+                lk = threading.Lock()
+                self._bars_fetch_locks[(canon, tf_key)] = lk
+            return lk
+
+    def _merge_with_persisted_bars(
+        self,
+        canon: str,
+        tf_key: str,
+        base_bars: Sequence[BarSnapshot],
+        bounded_limit: int,
+    ) -> tuple[BarSnapshot, ...]:
+        if self._bar_store is None:
+            return tuple(base_bars)[-bounded_limit:]
+        persisted = self._bar_store.get_bars(
+            self.descriptor.route_key, canon, tf_key, limit=bounded_limit
+        )
+        if not persisted:
+            return tuple(base_bars)[-bounded_limit:]
+        by_ts = {b.open_time_utc: b for b in base_bars}
+        for b in persisted:
+            by_ts[b.open_time_utc] = b
+        return tuple(by_ts[k] for k in sorted(by_ts))[-bounded_limit:]
+
     def get_bars(
         self, symbol: str, timeframe: str, *, limit: int = 100
     ) -> tuple[BarSnapshot, ...]:
@@ -1249,55 +1346,69 @@ class IbWebLiveRouteDriver:
         bar_secs = _TIMEFRAME_SECONDS.get(tf_key, 60)
         bounded_limit = max(1, min(int(limit), 500))
 
-        now_m = time.monotonic()
-        with self._lock:
-            cached = self._bars_cache.get((canon, tf_key))
-            if cached is not None and now_m < cached[0] and len(cached[1]) >= min(bounded_limit, 5):
-                return cached[1][-bounded_limit:]
-
-        if not self._network_enabled:
+        with self._get_bars_lock_for(canon, tf_key):
+            now_m = time.monotonic()
             with self._lock:
                 cached = self._bars_cache.get((canon, tf_key))
-                return cached[1][-bounded_limit:] if cached is not None else ()
+                if cached is not None and now_m < cached[0] and len(cached[1]) >= min(bounded_limit, 5):
+                    return cached[1][-bounded_limit:]
 
-        spec = self.get_instrument_spec(canon)
-        anchor = self._ref_price_by_symbol.get(canon, Decimal('100.0'))
-        now_epoch = int(time.time())
-        aligned_end = (now_epoch // bar_secs) * bar_secs
-        bars: list[BarSnapshot] = []
-        cur_px = anchor * Decimal('0.998')
-        vol_bps = 2.8 if self._market_type == 'CASH' else 5.2
-        for idx in range(bounded_limit):
-            open_ts = aligned_end - (bounded_limit - idx) * bar_secs
-            open_dt = datetime.fromtimestamp(open_ts, tz=UTC)
-            h_int = int(hashlib.sha256(f'ibbar:{canon}:{open_ts}'.encode('utf-8')).hexdigest()[:8], 16)
-            drift = math.sin(idx * 0.22 + (h_int % 100) * 0.03) * (vol_bps / 10000.0)
-            nxt_px = _quantize_step(
-                max(spec.tick_size * Decimal('5'), cur_px * (Decimal('1') + Decimal(f'{drift:.8f}'))),
-                spec.tick_size,
-            )
-            wiggle = max(spec.tick_size * Decimal('2'), _quantize_step(cur_px * Decimal('0.0004'), spec.tick_size))
-            hi = max(cur_px, nxt_px) + wiggle
-            lo = max(spec.tick_size, min(cur_px, nxt_px) - wiggle)
-            bars.append(
-                BarSnapshot(
-                    route=self.descriptor.route_key,
-                    symbol=canon,
-                    timeframe=tf_key,
-                    open_time_utc=open_dt,
-                    open=cur_px,
-                    high=hi,
-                    low=lo,
-                    close=nxt_px,
-                    volume=Decimal(str(500 + (h_int % 900))),
-                    is_closed=True,
+            if self._bar_store is not None:
+                persisted_fast = self._bar_store.get_bars(
+                    self.descriptor.route_key, canon, tf_key, limit=bounded_limit
                 )
-            )
-            cur_px = nxt_px
-        out = tuple(bars)
-        with self._lock:
-            self._bars_cache[(canon, tf_key)] = (time.monotonic() + 25.0, out)
-        return out
+                if len(persisted_fast) >= bounded_limit:
+                    with self._lock:
+                        self._bars_cache[(canon, tf_key)] = (time.monotonic() + 25.0, persisted_fast)
+                    return persisted_fast[-bounded_limit:]
+            else:
+                persisted_fast = ()
+
+            if not self._network_enabled:
+                with self._lock:
+                    cached = self._bars_cache.get((canon, tf_key))
+                    if cached is not None:
+                        return cached[1][-bounded_limit:]
+                return persisted_fast[-bounded_limit:]
+
+            spec = self.get_instrument_spec(canon)
+            anchor = self._ref_price_by_symbol.get(canon, Decimal('100.0'))
+            now_epoch = int(time.time())
+            aligned_end = (now_epoch // bar_secs) * bar_secs
+            bars: list[BarSnapshot] = []
+            cur_px = anchor * Decimal('0.998')
+            vol_bps = 2.8 if self._market_type == 'CASH' else 5.2
+            for idx in range(bounded_limit):
+                open_ts = aligned_end - (bounded_limit - idx) * bar_secs
+                open_dt = datetime.fromtimestamp(open_ts, tz=UTC)
+                h_int = int(hashlib.sha256(f'ibbar:{canon}:{open_ts}'.encode('utf-8')).hexdigest()[:8], 16)
+                drift = math.sin(idx * 0.22 + (h_int % 100) * 0.03) * (vol_bps / 10000.0)
+                nxt_px = _quantize_step(
+                    max(spec.tick_size * Decimal('5'), cur_px * (Decimal('1') + Decimal(f'{drift:.8f}'))),
+                    spec.tick_size,
+                )
+                wiggle = max(spec.tick_size * Decimal('2'), _quantize_step(cur_px * Decimal('0.0004'), spec.tick_size))
+                hi = max(cur_px, nxt_px) + wiggle
+                lo = max(spec.tick_size, min(cur_px, nxt_px) - wiggle)
+                bars.append(
+                    BarSnapshot(
+                        route=self.descriptor.route_key,
+                        symbol=canon,
+                        timeframe=tf_key,
+                        open_time_utc=open_dt,
+                        open=cur_px,
+                        high=hi,
+                        low=lo,
+                        close=nxt_px,
+                        volume=Decimal(str(500 + (h_int % 900))),
+                        is_closed=True,
+                    )
+                )
+                cur_px = nxt_px
+            out = self._merge_with_persisted_bars(canon, tf_key, bars, bounded_limit)
+            with self._lock:
+                self._bars_cache[(canon, tf_key)] = (time.monotonic() + 25.0, out)
+            return out
 
     def _compute_local_account_snapshot(self, account_id: str) -> tuple[AccountSummary, BalanceSnapshot]:
         now_utc = datetime.now(UTC)
@@ -1599,7 +1710,13 @@ class IbWebLiveRouteDriver:
 
     def close(self) -> None:
         with self._lock:
+            if self._closed:
+                return
             self._closed = True
+            self._persist_paper_state_locked()
+        if self._bar_store is not None:
+            with contextlib.suppress(Exception):
+                self._bar_store.flush_active_as_closed()
 
 
 def create_ib_web_live_route_driver(
