@@ -170,3 +170,6 @@ venv/
 wheels/
 ibkr_cookies.json
 **/ibkr_cookies*.json
+
+# Local agent/editor caches
+.vscode/
