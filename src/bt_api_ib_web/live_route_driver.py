@@ -376,6 +376,7 @@ class IbWebLiveRouteDriver:
         self._state_seq: int = 1
         self._stream_state: str = 'IDLE'
         self._stream_thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
         self._sim_step: int = 0
 
         self._seed_default_specs()
@@ -590,7 +591,7 @@ class IbWebLiveRouteDriver:
                         break
                     with contextlib.suppress(Exception):
                         self._synthesize_quote_once(canon, self._sim_step)
-            time.sleep(interval)
+            self._stop_event.wait(interval)
 
     def _ingest_ticker(self, snap: TickerSnapshot) -> None:
         canon = self.canonical_symbol(snap.symbol)
@@ -779,7 +780,8 @@ class IbWebLiveRouteDriver:
             )
             self._record_order_locked(filled_order)
             events.append((filled_order.strategy_id, filled_order))
-            events.append((fill_snap.strategy_id, fill_snap))
+            if fill_snap is not None:
+                events.append((fill_snap.strategy_id, fill_snap))
         return events
 
     def _execute_paper_fill_locked(
@@ -790,9 +792,47 @@ class IbWebLiveRouteDriver:
         fill_price: Decimal,
         is_maker: bool,
         now_utc: datetime,
-    ) -> tuple[OrderSnapshot, FillSnapshot]:
+    ) -> tuple[OrderSnapshot, FillSnapshot | None]:
         spec = self.get_instrument_spec(order.symbol)
-        fee = self._compute_commission(fill_qty, is_maker)
+        is_explicit_close = order.position_effect in {
+            PositionEffect.CLOSE,
+            PositionEffect.CLOSE_TODAY,
+            PositionEffect.CLOSE_YESTERDAY,
+        } or bool(order.venue_extensions.get('reduce_only'))
+        exec_qty = fill_qty
+        capped_reduce_only = False
+        if is_explicit_close:
+            opp_side = 'SHORT' if order.side == OrderSide.BUY else 'LONG'
+            opp_scope = order.strategy_id or '__account__'
+            opp_entry = self._positions_ledger.get((opp_scope, order.symbol, opp_side))
+            opp_avail = opp_entry['qty'] if opp_entry is not None else Decimal('0')
+            if opp_avail <= 0:
+                canceled_order = OrderSnapshot(
+                    route=order.route,
+                    account_id=order.account_id,
+                    order_id=order.order_id,
+                    client_order_id=order.client_order_id,
+                    symbol=order.symbol,
+                    side=order.side,
+                    order_type=order.order_type,
+                    status=OrderLifecycleStatus.CANCELED,
+                    quantity=order.quantity,
+                    quantity_unit=order.quantity_unit,
+                    filled_quantity=order.filled_quantity,
+                    price=order.price,
+                    avg_fill_price=order.avg_fill_price,
+                    position_effect=order.position_effect,
+                    strategy_id=order.strategy_id,
+                    updated_at_utc=now_utc,
+                    venue_extensions=dict(order.venue_extensions),
+                )
+                self._state_seq += 1
+                return canceled_order, None
+            if opp_avail < exec_qty:
+                exec_qty = opp_avail
+                capped_reduce_only = True
+
+        fee = self._compute_commission(exec_qty, is_maker)
         usd_conv = self._quote_to_usd_factor(order.symbol, fill_price)
 
         realized_quote = self._apply_fill_to_scope_locked(
@@ -800,7 +840,7 @@ class IbWebLiveRouteDriver:
             canon=order.symbol,
             side=order.side,
             effect=order.position_effect,
-            qty=fill_qty,
+            qty=exec_qty,
             price=fill_price,
             mult=spec.contract_multiplier,
         )
@@ -810,7 +850,7 @@ class IbWebLiveRouteDriver:
                 canon=order.symbol,
                 side=order.side,
                 effect=order.position_effect,
-                qty=fill_qty,
+                qty=exec_qty,
                 price=fill_price,
                 mult=spec.contract_multiplier,
             )
@@ -820,12 +860,15 @@ class IbWebLiveRouteDriver:
         self._commission_paid += fee
         self._cash_balance = self._initial_equity + self._realized_pnl - self._commission_paid
 
-        new_filled = min(order.quantity, order.filled_quantity + fill_qty)
-        new_status = (
-            OrderLifecycleStatus.FILLED
-            if new_filled >= order.quantity
-            else OrderLifecycleStatus.PARTIALLY_FILLED
-        )
+        new_filled = min(order.quantity, order.filled_quantity + exec_qty)
+        if capped_reduce_only and new_filled < order.quantity:
+            new_status = OrderLifecycleStatus.CANCELED
+        else:
+            new_status = (
+                OrderLifecycleStatus.FILLED
+                if new_filled >= order.quantity
+                else OrderLifecycleStatus.PARTIALLY_FILLED
+            )
         exch_tag = spec.instrument_id.exchange_code or f'IB_{self._market_type}'
         conid = self._conid_by_symbol.get(order.symbol, 0)
         updated_order = OrderSnapshot(
@@ -866,7 +909,7 @@ class IbWebLiveRouteDriver:
             client_order_id=order.client_order_id,
             side=order.side,
             price=fill_price,
-            quantity=fill_qty,
+            quantity=exec_qty,
             quantity_unit=order.quantity_unit,
             fee=fee,
             fee_currency='USD',
@@ -1011,6 +1054,7 @@ class IbWebLiveRouteDriver:
             )
 
         if operation == 'amend_order' and isinstance(request, AmendOrderRequest):
+            fill_snap: FillSnapshot | None = None
             with self._lock:
                 target = self._lookup_order_locked(
                     order_id=request.order_id,
@@ -1025,6 +1069,45 @@ class IbWebLiveRouteDriver:
                         error_code='ORDER_NOT_FOUND',
                         error_message='Target IB order not found for amend',
                     )
+                if target.status in {
+                    OrderLifecycleStatus.FILLED,
+                    OrderLifecycleStatus.CANCELED,
+                    OrderLifecycleStatus.REJECTED,
+                    OrderLifecycleStatus.EXPIRED,
+                }:
+                    return WriteOutcome(
+                        status=WriteStatus.DEFINITE_REJECT,
+                        intent_id=grant.intent_id,
+                        route=self.descriptor.route_key,
+                        native_identity=native_id,
+                        error_code='ORDER_NOT_ACTIVE',
+                        error_message=f'Cannot amend terminal order status={target.status.value}',
+                    )
+                spec = self.get_instrument_spec(target.symbol)
+                new_qty = target.quantity
+                if request.new_quantity is not None:
+                    new_qty = _quantize_step(request.new_quantity, spec.lot_size)
+                    if new_qty <= target.filled_quantity or new_qty < spec.min_qty:
+                        return WriteOutcome(
+                            status=WriteStatus.DEFINITE_REJECT,
+                            intent_id=grant.intent_id,
+                            route=self.descriptor.route_key,
+                            native_identity=native_id,
+                            error_code='INVALID_AMEND_QTY',
+                            error_message='Amended quantity must exceed filled_quantity and min_qty',
+                        )
+                new_px = target.price
+                if request.new_price is not None:
+                    new_px = _quantize_step(request.new_price, spec.tick_size)
+                    if new_px <= 0:
+                        return WriteOutcome(
+                            status=WriteStatus.DEFINITE_REJECT,
+                            intent_id=grant.intent_id,
+                            route=self.descriptor.route_key,
+                            native_identity=native_id,
+                            error_code='INVALID_AMEND_PRICE',
+                            error_message='Amended price must be positive',
+                        )
                 amended = OrderSnapshot(
                     route=target.route,
                     account_id=target.account_id,
@@ -1034,18 +1117,55 @@ class IbWebLiveRouteDriver:
                     side=target.side,
                     order_type=target.order_type,
                     status=target.status,
-                    quantity=request.new_quantity if request.new_quantity is not None else target.quantity,
+                    quantity=new_qty,
                     quantity_unit=request.quantity_unit or target.quantity_unit,
                     filled_quantity=target.filled_quantity,
-                    price=request.new_price if request.new_price is not None else target.price,
+                    price=new_px,
                     avg_fill_price=target.avg_fill_price,
                     position_effect=target.position_effect,
                     strategy_id=target.strategy_id,
                     updated_at_utc=now_utc,
                     venue_extensions=dict(target.venue_extensions),
                 )
+                # CR28-35: If amended limit price crosses live NBBO, match immediately (or reject post_only).
+                tk = self._pub_tickers.get(target.symbol)
+                if tk is not None and new_px is not None and new_px > 0:
+                    last_px = tk.last_price
+                    bid_px = tk.bid_price or last_px
+                    ask_px = tk.ask_price or last_px
+                    crosses = (
+                        (target.side == OrderSide.BUY and ask_px is not None and new_px >= ask_px)
+                        or (target.side == OrderSide.SELL and bid_px is not None and new_px <= bid_px)
+                    )
+                    if crosses:
+                        if bool(target.venue_extensions.get('post_only')):
+                            return WriteOutcome(
+                                status=WriteStatus.DEFINITE_REJECT,
+                                intent_id=grant.intent_id,
+                                route=self.descriptor.route_key,
+                                native_identity=native_id,
+                                error_code='POST_ONLY_WOULD_TAKE',
+                                error_message='Amended post-only order would cross live NBBO',
+                            )
+                        rem_qty = max(Decimal('0'), amended.quantity - amended.filled_quantity)
+                        if rem_qty > 0:
+                            exec_px = ask_px if target.side == OrderSide.BUY else bid_px
+                            assert exec_px is not None
+                            amended, fill_snap = self._execute_paper_fill_locked(
+                                order=amended,
+                                fill_qty=rem_qty,
+                                fill_price=exec_px,
+                                is_maker=False,
+                                now_utc=now_utc,
+                            )
                 self._record_order_locked(amended)
                 self._state_seq += 1
+            if fill_snap is not None:
+                self._emit_event(
+                    strategy_scope=fill_snap.strategy_id,
+                    payload=fill_snap,
+                    allow_coalesce=False,
+                )
             return WriteOutcome(
                 status=WriteStatus.SENT,
                 intent_id=grant.intent_id,
@@ -1113,6 +1233,7 @@ class IbWebLiveRouteDriver:
                 'execution_backend': 'local_paper',
                 'environment': self._environment,
                 'post_only': request.post_only,
+                'reduce_only': bool(request.reduce_only),
             },
         )
         is_market = request.order_type == OrderType.MARKET or price_dec is None
@@ -1135,7 +1256,25 @@ class IbWebLiveRouteDriver:
             )
 
         fill_snap: FillSnapshot | None = None
+        is_explicit_close = request.position_effect in {
+            PositionEffect.CLOSE,
+            PositionEffect.CLOSE_TODAY,
+            PositionEffect.CLOSE_YESTERDAY,
+        } or bool(request.reduce_only)
         with self._lock:
+            if is_explicit_close:
+                opp_side = 'SHORT' if request.side == OrderSide.BUY else 'LONG'
+                opp_scope = request.strategy_id or '__account__'
+                opp_entry = self._positions_ledger.get((opp_scope, canon, opp_side))
+                if opp_entry is None or opp_entry['qty'] <= 0:
+                    return WriteOutcome(
+                        status=WriteStatus.DEFINITE_REJECT,
+                        intent_id=grant.intent_id,
+                        route=self.descriptor.route_key,
+                        native_identity=native_id,
+                        error_code='NO_POSITION_TO_CLOSE',
+                        error_message=f'No opposite {opp_side} position available to close for {canon}',
+                    )
             if is_market or crosses_book:
                 exec_px = ask_px if request.side == OrderSide.BUY else bid_px
                 final_order, fill_snap = self._execute_paper_fill_locked(
@@ -1713,10 +1852,14 @@ class IbWebLiveRouteDriver:
             if self._closed:
                 return
             self._closed = True
+            self._stop_event.set()
             self._persist_paper_state_locked()
+            st = self._stream_thread
         if self._bar_store is not None:
             with contextlib.suppress(Exception):
-                self._bar_store.flush_active_as_closed()
+                self._bar_store.flush_active_as_closed(route=self.descriptor.route_key)
+        if st is not None and st.is_alive() and st is not threading.current_thread():
+            st.join(timeout=1.5)
 
 
 def create_ib_web_live_route_driver(
