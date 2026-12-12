@@ -94,6 +94,11 @@ class _IbWebWsStreamBase(BaseDataStream):
         self._stop_event = threading.Event()
         self.base_url = str(kwargs.get('base_url', 'https://localhost:5000')).strip()
         self.verify_ssl = bool(kwargs.get('verify_ssl', True))
+        raw_ca = kwargs.get('ca_file')
+        self.ca_file: str | None = str(raw_ca).strip() if raw_ca not in (None, '') else None
+        self.allow_insecure_remote_tls = bool(
+            kwargs.get('allow_insecure_remote_tls', False)
+        )
         self.cookies: dict[str, str] | None = kwargs.get('cookies')
         self.access_token: str | None = kwargs.get('access_token')
         raw_session = kwargs.get('session_id')
@@ -110,6 +115,32 @@ class _IbWebWsStreamBase(BaseDataStream):
         self._initial_reconnect_delay = float(kwargs.get('reconnect_delay', 5))
         self._reconnect_delay = self._initial_reconnect_delay
         self._max_reconnect_delay = float(kwargs.get('max_reconnect_delay', 60))
+
+    def _build_ws_ssl_options(self) -> dict[str, Any]:
+        """Build WebSocket SSL options; never disable cert verification on non-loopback endpoints unless explicitly overridden (CR29-08)."""
+        import ssl
+
+        if self.ca_file:
+            return {
+                'cert_reqs': ssl.CERT_REQUIRED,
+                'check_hostname': True,
+                'ca_certs': self.ca_file,
+            }
+        if not self.verify_ssl:
+            if _is_local_base_url(self.base_url):
+                return {'cert_reqs': ssl.CERT_NONE, 'check_hostname': False}
+            if self.allow_insecure_remote_tls:
+                self.logger.warning(
+                    'Insecure remote TLS explicitly enabled for IB WebSocket: %s',
+                    sanitize_text(self.base_url),
+                )
+                return {'cert_reqs': ssl.CERT_NONE, 'check_hostname': False}
+            self.logger.warning(
+                'Refusing verify_ssl=False on non-loopback IB WebSocket %s; enforcing CERT_REQUIRED',
+                sanitize_text(self.base_url),
+            )
+            return {'cert_reqs': ssl.CERT_REQUIRED, 'check_hostname': True}
+        return {}
 
     def _build_ws_url(self) -> str:
         return _build_ws_endpoint(self.base_url)
@@ -149,11 +180,7 @@ class _IbWebWsStreamBase(BaseDataStream):
         self._stop_event.clear()
         self._running = True
         self.state = ConnectionState.CONNECTING
-        ssl_opts: dict[str, Any] = {}
-        if not self.verify_ssl:
-            import ssl
-
-            ssl_opts = {'cert_reqs': ssl.CERT_NONE, 'check_hostname': False}
+        ssl_opts = self._build_ws_ssl_options()
         ws_app = websocket.WebSocketApp(
             ws_url,
             on_open=self._on_open,

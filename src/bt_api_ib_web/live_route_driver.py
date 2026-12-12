@@ -373,6 +373,8 @@ class IbWebLiveRouteDriver:
         self._last_tick_at_utc: datetime | None = None
         self._ingested_tick_count: int = 0
         self._md_ingest_error_count: int = 0
+        self._persistence_error_count: int = 0
+        self._last_persistence_warn_at: float = 0.0
         self._state_seq: int = 1
         self._stream_state: str = 'IDLE'
         self._stream_thread: threading.Thread | None = None
@@ -635,47 +637,65 @@ class IbWebLiveRouteDriver:
 
         self._emit_event(strategy_scope=None, payload=normalized, allow_coalesce=True)
         if self._bar_store is not None:
-            with contextlib.suppress(Exception):
+            try:
                 self._bar_store.ingest_ticker(normalized)
+            except (OSError, RuntimeError, ValueError) as exc:
+                self._record_persistence_error('bar_store.ingest_ticker', exc)
         for scope, ev_payload in matched_events:
             self._emit_event(strategy_scope=scope, payload=ev_payload, allow_coalesce=False)
+
+    def _record_persistence_error(self, op: str, exc: BaseException) -> None:
+        self._persistence_error_count += 1
+        now_m = time.monotonic()
+        if now_m - self._last_persistence_warn_at >= 30.0:
+            self._last_persistence_warn_at = now_m
+            _logger.warning(
+                '[%s] persistence operation %s failed (count=%d): %s',
+                self.descriptor.route_key,
+                op,
+                self._persistence_error_count,
+                exc,
+            )
 
     def _load_persisted_paper_state(self) -> None:
         if self._paper_ledger is None or self._active_backend != 'local_paper':
             return
-        with contextlib.suppress(Exception):
+        try:
             loaded = self._paper_ledger.load_paper_state(
                 route=self.descriptor.route_key,
                 account_id=self._account_id,
             )
-            if not loaded:
-                return
-            with self._lock:
-                self._cash_balance = _dec(loaded.get('cash_balance'), str(self._initial_equity))
-                self._realized_pnl = _dec(loaded.get('realized_pnl'), '0')
-                self._commission_paid = _dec(loaded.get('commission_paid'), '0')
-                self._seq = max(self._seq, int(loaded.get('order_seq') or 0))
-                self._total_orders_count = max(self._total_orders_count, int(loaded.get('order_seq') or 0))
-                self._total_fills_count = max(self._total_fills_count, int(loaded.get('fill_seq') or 0))
-                for (scope, sym, pside), entry in (loaded.get('positions_ledger') or {}).items():
-                    qty = _dec(entry.get('qty'), '0')
-                    if qty > 0:
-                        self._positions_ledger[(scope, sym, pside)] = {
-                            'qty': qty,
-                            'cost': _dec(entry.get('cost'), '0'),
-                        }
-                for oid, snap in (loaded.get('open_orders') or {}).items():
-                    self._orders_by_id[oid] = snap
-                    if snap.client_order_id:
-                        self._order_id_by_coid[snap.client_order_id] = oid
-                    if snap.status in _ACTIVE_ORDER_STATUSES:
-                        self._open_orders_by_id[oid] = snap
-                self._state_seq += 1
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._record_persistence_error('paper_ledger.load_paper_state', exc)
+            return
+        if not loaded:
+            return
+        with self._lock:
+            self._cash_balance = _dec(loaded.get('cash_balance'), str(self._initial_equity))
+            self._realized_pnl = _dec(loaded.get('realized_pnl'), '0')
+            self._commission_paid = _dec(loaded.get('commission_paid'), '0')
+            self._seq = max(self._seq, int(loaded.get('order_seq') or 0))
+            self._total_orders_count = max(self._total_orders_count, int(loaded.get('order_seq') or 0))
+            self._total_fills_count = max(self._total_fills_count, int(loaded.get('fill_seq') or 0))
+            for (scope, sym, pside), entry in (loaded.get('positions_ledger') or {}).items():
+                qty = _dec(entry.get('qty'), '0')
+                if qty > 0:
+                    self._positions_ledger[(scope, sym, pside)] = {
+                        'qty': qty,
+                        'cost': _dec(entry.get('cost'), '0'),
+                    }
+            for oid, snap in (loaded.get('open_orders') or {}).items():
+                self._orders_by_id[oid] = snap
+                if snap.client_order_id:
+                    self._order_id_by_coid[snap.client_order_id] = oid
+                if snap.status in _ACTIVE_ORDER_STATUSES:
+                    self._open_orders_by_id[oid] = snap
+            self._state_seq += 1
 
     def _persist_paper_state_locked(self) -> None:
         if self._paper_ledger is None or self._active_backend != 'local_paper':
             return
-        with contextlib.suppress(Exception):
+        try:
             self._paper_ledger.save_paper_state(
                 route=self.descriptor.route_key,
                 account_id=self._account_id,
@@ -689,6 +709,8 @@ class IbWebLiveRouteDriver:
                 positions_ledger=self._positions_ledger,
                 open_orders=self._open_orders_by_id,
             )
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._record_persistence_error('paper_ledger.save_paper_state', exc)
 
     def _record_order_locked(self, snap: OrderSnapshot) -> None:
         is_new = snap.order_id not in self._orders_by_id
@@ -1150,7 +1172,10 @@ class IbWebLiveRouteDriver:
                         rem_qty = max(Decimal('0'), amended.quantity - amended.filled_quantity)
                         if rem_qty > 0:
                             exec_px = ask_px if target.side == OrderSide.BUY else bid_px
-                            assert exec_px is not None
+                            if exec_px is None or exec_px <= 0:
+                                raise RuntimeError(
+                                    f'[{self.descriptor.route_key}] missing executable NBBO price during amend match'
+                                )
                             amended, fill_snap = self._execute_paper_fill_locked(
                                 order=amended,
                                 fill_qty=rem_qty,
@@ -1833,6 +1858,7 @@ class IbWebLiveRouteDriver:
             'md_stream_state': self._stream_state,
             'ingested_tick_count': self._ingested_tick_count,
             'md_ingest_error_count': self._md_ingest_error_count,
+            'persistence_error_count': self._persistence_error_count,
             'last_tick_at_utc': self._last_tick_at_utc.isoformat() if self._last_tick_at_utc else None,
             'subscribed_symbols': list(sub_syms),
             'hot_tickers': hot_tickers,
@@ -1856,8 +1882,10 @@ class IbWebLiveRouteDriver:
             self._persist_paper_state_locked()
             st = self._stream_thread
         if self._bar_store is not None:
-            with contextlib.suppress(Exception):
+            try:
                 self._bar_store.flush_active_as_closed(route=self.descriptor.route_key)
+            except (OSError, RuntimeError, ValueError) as exc:
+                self._record_persistence_error('bar_store.flush_active_as_closed', exc)
         if st is not None and st.is_alive() and st is not threading.current_thread():
             st.join(timeout=1.5)
 
